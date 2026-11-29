@@ -1697,6 +1697,10 @@ model Promotion {
   storeImage      String?             @map("store_image")
   storeVideo      String?             @map("store_video")
   storeBadge      String?             @map("store_badge")
+  // Sección donde se muestra la oferta en la tienda y en el POS (Combos,
+  // Bebidas, Desayuno…). Una sola por oferta, para que no salga repetida en
+  // varias categorías. Null = se usa la categoría de su primer producto.
+  section         String?             @db.VarChar(40)
   // El banner subido ya viene con texto/precio diseñados (ej. un flyer) —
   // la tienda no debe superponerle su propio título/badge/precio/botón.
   storeFullDesign Boolean             @default(false) @map("store_full_design")

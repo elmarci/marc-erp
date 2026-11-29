@@ -17,7 +17,7 @@ export interface Offer {
   id: string; name: string; type: string; value: number;
   valueType: 'PERCENTAGE' | 'FIXED' | null;
   buyQuantity: number | null; getQuantity: number | null;
-  isActive: boolean; storeBadge: string | null; priority?: number;
+  isActive: boolean; storeBadge: string | null; priority?: number; section?: string | null;
   startDate?: string; endDate?: string | null;
   startTime?: string | null; endTime?: string | null; daysOfWeek?: number[];
   products: Array<{ quantity?: number; asPack?: boolean; product: OfferProduct & PackInfo }>;

@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { storeApi, type Offer } from '../api'
 import { useCartStore } from '../cartStore'
+import { offerSection } from '../lib/offers'
 import { AddOfferModal, autoAddPack, canAutoAddPack, comboDetail, getPackInfo, promoUnit } from '../components/AddOfferModal'
 import { flyToCart } from '../lib/flyToCart'
 import { money } from '../lib/storeInfo'
@@ -152,25 +153,19 @@ export function OffersPage() {
   const [categoryId, setCategoryId] = useState<string | null>(null)
   const [chooseOffer, setChooseOffer] = useState<Offer | null>(null)
 
-  // Filtros por categoría, sacados de los productos reales de cada oferta.
+  // Una oferta sale en UNA sola sección: la que se eligió en el ERP, o si no
+  // tiene, la categoría de su primer producto. Las secciones van en el orden
+  // de las ofertas (prioridad), así lo más importante queda primero.
   const chips = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; count: number }>()
+    const names: string[] = []
     for (const offer of offers) {
-      const seen = new Set<string>()
-      for (const { product } of offer.products) {
-        if (!product.category || seen.has(product.category.id)) continue
-        seen.add(product.category.id)
-        const entry = map.get(product.category.id) ?? { ...product.category, count: 0 }
-        entry.count += 1
-        map.set(product.category.id, entry)
-      }
+      const s = offerSection(offer)
+      if (s && !names.includes(s)) names.push(s)
     }
-    return [...map.values()].sort((a, b) => b.count - a.count)
+    return names
   }, [offers])
 
-  const filtered = categoryId
-    ? offers.filter(o => o.products.some(({ product }) => product.category?.id === categoryId))
-    : offers
+  const filtered = categoryId ? offers.filter(o => offerSection(o) === categoryId) : offers
   const chip = (active: boolean) =>
     `shrink-0 h-11 px-4 rounded-full text-sm font-bold border ${active ? 'bg-brand-blue-600 border-brand-blue-600 text-white' : 'bg-white border-paper-line text-paper-ink'}`
 
@@ -182,11 +177,11 @@ export function OffersPage() {
       </div>
 
       {chips.length > 1 && (
-        <div className="flex overflow-x-auto no-scrollbar gap-2 mt-3 -mx-4 px-4 sm:mx-0 sm:px-0" role="group" aria-label="Filtrar por categoría">
+        <div className="flex overflow-x-auto no-scrollbar gap-2 mt-3 -mx-4 px-4 sm:mx-0 sm:px-0" role="group" aria-label="Filtrar por sección">
           <button onClick={() => setCategoryId(null)} aria-pressed={!categoryId} className={chip(!categoryId)}>Todas</button>
           {chips.map(c => (
-            <button key={c.id} onClick={() => setCategoryId(categoryId === c.id ? null : c.id)} aria-pressed={categoryId === c.id} className={chip(categoryId === c.id)}>
-              {c.name}
+            <button key={c} onClick={() => setCategoryId(categoryId === c ? null : c)} aria-pressed={categoryId === c} className={chip(categoryId === c)}>
+              {c}
             </button>
           ))}
         </div>
@@ -216,7 +211,7 @@ export function OffersPage() {
       )}
 
       {!isLoading && offers.length > 0 && filtered.length === 0 && (
-        <p className="text-center text-paper-ink-soft py-10">No hay ofertas en esta categoría por ahora.</p>
+        <p className="text-center text-paper-ink-soft py-10">No hay ofertas en esta sección por ahora.</p>
       )}
 
       <AnimatePresence>

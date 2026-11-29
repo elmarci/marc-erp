@@ -8,6 +8,7 @@ import { deliveryService } from '../delivery/delivery.service';
 import { storeDeliveryFee, cardFee, CARD_FEE_PERCENT, DELIVERY_MIN_ORDER } from './deliveryFee';
 import { buildTracking } from './orderTracking';
 import { discountPrices, pickPrice } from './storePricing';
+import { OFFER_ORDER } from '../promotions/promotions.service';
 import { allocate, isGroupPromo, promoCount, promoTotal, savingsByPromotion } from '../promotions/promoMath';
 import { orderAccessKey, isValidOrderKey } from './orderAccess';
 import { loadOptionGroups, groupsForProduct, optionsText, type OptionGroup } from './storeOptions';
@@ -372,7 +373,7 @@ export class StoreService {
           },
         },
       },
-      orderBy: { priority: 'desc' },
+      orderBy: OFFER_ORDER,
     });
   }
 

@@ -29,6 +29,12 @@ interface Entry {
   mix?: boolean;
 }
 
+/** Una sola sección por oferta: la elegida en el ERP o la categoría de su primer producto. */
+function sectionOf(o: Offer): string[] {
+  const s = o.section?.trim() || o.products[0]?.product.category?.name;
+  return s ? [s] : [];
+}
+
 const KIND_LABEL: Record<Kind | 'all', string> = { all: 'Todas', discount: 'Descuentos', pack: 'Packs', combo: 'Combos' };
 const PAGE = 20;
 
@@ -71,7 +77,7 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
           key: o.id, offer: o, kind: 'combo', name: o.name,
           detail: o.products.map(({ quantity, product }) => `${(quantity ?? 1) > 1 ? `${quantity} ` : ''}${product.name}`).join(' + '),
           price: Number(o.value), oldPrice: sum, saving: Math.max(0, sum - Number(o.value)),
-          categories: [...new Set(o.products.map((e) => e.product.category?.name).filter(Boolean))],
+          categories: sectionOf(o),
           codes: o.products.flatMap((e) => codesOf(e.product)),
           inCart: o.products.some((e) => cartIds.has(e.product.id)),
           noStock: o.products.some(({ quantity, product }) => product.currentStock < (quantity ?? 1)),
@@ -87,7 +93,7 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
           key: o.id, offer: o, kind: 'pack', name: o.name,
           detail: `Elige entre: ${o.products.map((e) => e.product.name).join(', ')}`,
           price: total, oldPrice: maxPrice * per, saving: Math.max(0, maxPrice * per - total),
-          categories: [...new Set(o.products.map((e) => e.product.category?.name).filter(Boolean))],
+          categories: sectionOf(o),
           codes: o.products.flatMap((e) => codesOf(e.product)),
           inCart: o.products.some((e) => cartIds.has(e.product.id)),
           noStock: o.products.reduce((s, e) => s + Math.max(0, e.product.currentStock), 0) < per,
@@ -105,7 +111,7 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
           name: e.product.name, detail: o.name,
           price: isPack ? total : discountedPrice(o, orig), oldPrice: isPack ? orig * units : orig,
           saving: isPack ? orig * units - total : orig - discountedPrice(o, orig),
-          categories: e.product.category?.name ? [e.product.category.name] : [],
+          categories: sectionOf(o),
           codes: codesOf(e.product),
           inCart: cartIds.has(e.product.id),
           noStock: isPack ? e.product.currentStock < units : e.product.currentStock <= 0,
@@ -122,7 +128,7 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
     for (const e of entries) c[e.kind]++;
     return c;
   }, [entries]);
-  const categories = useMemo(() => [...new Set(entries.flatMap((e) => e.categories))].sort(), [entries]);
+  const categories = useMemo(() => [...new Set(entries.flatMap((e) => e.categories))], [entries]);
 
   const shown = useMemo(() => {
     const term = q.trim().toLowerCase();
@@ -132,7 +138,8 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
       (!term || e.codes.includes(term) || e.name.toLowerCase().includes(term) || e.detail.toLowerCase().includes(term) || offerTag(e.offer).toLowerCase().includes(term)));
     const byEnd = (e: Entry) => (e.offer.endDate ? new Date(e.offer.endDate).getTime() : Infinity);
     const cmp: Record<Sort, (a: Entry, b: Entry) => number> = {
-      venta: (a, b) => Number(b.inCart) - Number(a.inCart) || b.saving - a.saving,
+      // Lo de esta venta primero; después, el orden de prioridad del ERP.
+      venta: (a, b) => Number(b.inCart) - Number(a.inCart),
       ahorro: (a, b) => b.saving - a.saving,
       vence: (a, b) => byEnd(a) - byEnd(b),
       az: (a, b) => a.name.localeCompare(b.name),
@@ -195,7 +202,7 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
                 <button key={c ?? 'all'} onClick={() => { setCat(c); reset(); }}
                   className={cn('shrink-0 border-b-2 pb-1 font-medium transition-colors',
                     cat === c ? 'border-primary text-primary' : 'border-transparent text-muted-foreground')}>
-                  {c ?? 'Todas las categorías'}
+                  {c ?? 'Todas'}
                 </button>
               ))}
             </div>
