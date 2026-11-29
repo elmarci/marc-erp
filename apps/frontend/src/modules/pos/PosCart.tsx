@@ -164,6 +164,9 @@ export function PosCart({ onCheckout, className, onBack }: PosCartProps) {
                       <div className="min-w-0 flex-1">
                         <p className="line-clamp-2 text-sm font-semibold leading-snug">{promo.name}</p>
                         <p className="mt-0.5 line-clamp-3 text-xs text-muted-foreground">{promo.detail}</p>
+                        {lines.some((i) => i.autoAdjust) && (
+                          <p className="mt-0.5 text-xs text-warn-ink">Algo sin stock en el sistema · se ajusta al cobrar</p>
+                        )}
                       </div>
                       <button onClick={() => setPromoGroup(promo.key, [])} aria-label={`Quitar ${promo.name}`}
                         className="-mr-2 -mt-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted-foreground/70 hover:bg-destructive/10 hover:text-destructive lg:h-7 lg:w-7">

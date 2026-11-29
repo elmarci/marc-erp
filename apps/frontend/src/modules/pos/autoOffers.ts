@@ -200,7 +200,7 @@ function takeFromPlainLine(product: { id: string; isPack?: boolean }, qty: numbe
  * céntimo entre lo elegido (promoMath.allocate), así la suma da EXACTO el
  * precio de la promo y el backend lo puede verificar.
  */
-function buildPromoLines(o: Offer, picks: Array<{ product: EffProduct; qty: number }>, key: string, kind: 'fixed' | 'mix') {
+function buildPromoLines(o: Offer, picks: Array<{ product: EffProduct; qty: number }>, key: string, kind: 'fixed' | 'mix', short = new Set<string>()) {
   const def = promoDef(o);
   const raw = picks.filter((p) => p.qty > 0).map((p) => ({ productId: p.product.id, qty: p.qty, price: Number(p.product.salePrice), product: p.product }));
   const count = promoCount(def, raw);
@@ -220,23 +220,31 @@ function buildPromoLines(o: Offer, picks: Array<{ product: EffProduct; qty: numb
       discountAmount: Math.round((l.price - l.unitPrice) * 100) / 100,
       discountPercent: 0,
       stock: l.qty,
+      // Sin stock en el sistema pero sí en físico: se vende igual y el
+      // inventario se ajusta solo al cobrar, como un producto normal.
+      autoAdjust: short.has(l.product.id) || undefined,
       promo,
     };
   });
   return { lines, count, total };
 }
 
+// Productos de la promo que el sistema da por agotados (o no alcanzan). La
+// promo se vende igual, como un producto normal: esas líneas van marcadas
+// para ajuste automático de inventario al cobrar.
 // convert = las unidades sueltas del carrito pasan a la promo, así que también cuentan como libres.
-function checkStock(o: Offer, picks: Array<{ product: EffProduct; qty: number }>, exceptKey?: string, convert = false) {
+function shortStock(o: Offer, picks: Array<{ product: EffProduct; qty: number }>, exceptKey?: string, convert = false) {
+  const short = new Set<string>();
   for (const { product, qty } of picks) {
     const lineId = product.isPack ? packLineFields(product).productId : product.id;
     const free = freeStock(product, exceptKey) + (convert ? Math.min(qty, usePosStore.getState().items.find((i) => i.productId === lineId)?.quantity ?? 0) : 0);
-    if (qty > 0 && free < qty) {
-      toast.error(`No hay stock suficiente de "${product.name}" para "${o.name}" (necesita ${qty}, libre: ${Math.max(0, free)}).`);
-      return false;
-    }
+    if (qty > 0 && free < qty) short.add(product.id);
   }
-  return true;
+  if (short.size) {
+    const names = picks.filter((p) => short.has(p.product.id)).map((p) => p.product.name).join(', ');
+    toast.warning(`${o.name}: ${names} sin stock en el sistema. Se vende igual y el inventario se ajusta al cobrar.`, { duration: 3000 });
+  }
+  return short;
 }
 
 // Para abrir el selector de una promo a elegir desde cualquier parte del POS.
@@ -268,8 +276,7 @@ export function addPromo(o: Offer, opts: { times?: number; picks?: Array<{ produ
     key = `mx-${o.id}-${Date.now().toString(36)}`;
     picks = added = opts.picks!;
   }
-  if (!checkStock(o, picks, key, opts.convert)) return;
-  const built = buildPromoLines(o, picks, key, kind);
+  const built = buildPromoLines(o, picks, key, kind, shortStock(o, picks, key, opts.convert));
   if (!built) { toast.error(`"${o.name}": la elección no completa la promo.`); return; }
   if (opts.convert) for (const p of added) takeFromPlainLine(p.product, p.qty);
   st.setPromoGroup(key, built.lines);
@@ -285,8 +292,7 @@ export function setFixedPromoCount(key: string, count: number, offers: Offer[]) 
   const o = offers.find((x) => x.id === line.promo!.id);
   if (!o) { toast.error('Esta promo ya no está vigente: quítala y agrega los productos sueltos.'); return; }
   const picks = fixedPicks(o).map((p) => ({ ...p, qty: p.qty * count }));
-  if (!checkStock(o, picks, key)) return;
-  const built = buildPromoLines(o, picks, key, 'fixed');
+  const built = buildPromoLines(o, picks, key, 'fixed', shortStock(o, picks, key));
   if (built) st.setPromoGroup(key, built.lines);
 }
 
@@ -305,10 +311,13 @@ export function addOfferProduct(offer: Offer, product: EffProduct, opts: { conve
     barcode: product.barcode, quantity: qty,
     unitPrice: originalPrice, originalPrice, discountAmount: round2(originalPrice - finalPrice), discountPercent: 0,
     stock: Math.max(0, freeStock(product) + (usePosStore.getState().items.find((i) => i.productId === ids.productId)?.quantity ?? 0)),
+    // Sin stock en el sistema: se vende igual y se ajusta al cobrar.
+    autoAdjust: freeStock(product) < qty || undefined,
     promotionId: offer.id,
   });
-  if (r.addedQuantity <= 0) { toast.error(`"${product.name}" ya tiene todo el stock disponible en el carrito.`); return; }
-  toast.success(`${product.name} con oferta: ${formatCurrency(finalPrice)} c/u`, { duration: 1500 });
+  if (r.addedQuantity <= 0) { toast.error(`"${product.name}" no se pudo agregar al carrito.`); return; }
+  if (freeStock(product) < 0) toast.warning(`${product.name}: sin stock en el sistema. Se vende igual y el inventario se ajusta al cobrar.`, { duration: 2500 });
+  else toast.success(`${product.name} con oferta: ${formatCurrency(finalPrice)} c/u`, { duration: 1500 });
 }
 
 /** @deprecated usar addPromo */
