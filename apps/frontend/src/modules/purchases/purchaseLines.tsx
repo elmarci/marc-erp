@@ -2,11 +2,15 @@
 // proveedor y manejo del foco con el lector de código de barras.
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronUp, X } from 'lucide-react';
+import { toast } from 'sonner';
+import { api } from '@/services/api';
+import { looksLikeScannedCode } from '@/lib/utils';
+import { errFeedback, okFeedback } from '@/modules/pos/scanHelpers';
 import { Input } from '@/components/ui/input';
 import { MoneyInput } from '@/components/ui/money-input';
 import { Field, Segmented, StatusBadge, fieldCls, invalidCls } from '@/components/erp';
 import { cn, formatCurrency } from '@/lib/utils';
-import { SupplierCatalogItem } from './types';
+import { Product, SupplierCatalogItem } from './types';
 
 export interface DirectLine {
   productId: string; name: string; isBulk: boolean; bulkUnit: string | null;
@@ -85,6 +89,72 @@ export function useLineFocus() {
     searchRef.current?.focus();
   };
   return { searchRef, qtyRefs, costRefs, focusLine, onQtyEnter, onCostEnter };
+}
+
+/* ─── Modo de pistoleo ─────────────────────────────────────────────────── */
+// "Ir a cantidad": cada lectura lleva el foco a Cantidad de ese producto.
+// "Pistoleo continuo": el foco se queda en el buscador y cada lectura suma
+// al producto, para pistolear todo seguido (lector inalámbrico) y editar
+// cantidades al final. Se recuerda en este equipo.
+export type ScanMode = 'qty' | 'continuous';
+const SCAN_MODE_KEY = 'marc.compras.modoPistoleo';
+
+export function useScanMode() {
+  const [mode, setModeState] = useState<ScanMode>(() => {
+    try { return localStorage.getItem(SCAN_MODE_KEY) === 'continuous' ? 'continuous' : 'qty'; } catch { return 'qty'; }
+  });
+  const setMode = (m: ScanMode) => {
+    setModeState(m);
+    try { localStorage.setItem(SCAN_MODE_KEY, m); } catch { /* sin almacenamiento: solo esta vez */ }
+  };
+  return [mode, setMode] as const;
+}
+
+export function ScanModePicker({ mode, onChange }: { mode: ScanMode; onChange: (m: ScanMode) => void }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <Segmented size="sm" ariaLabel="Al pistolear" value={mode} onChange={onChange}
+        options={[['qty', 'Ir a cantidad'], ['continuous', 'Pistoleo continuo']]} />
+      <span className="text-meta text-ink-muted">
+        {mode === 'continuous'
+          ? 'Cada lectura suma 1 (o el paquete completo). Edita cantidades al final.'
+          : 'Cada lectura te lleva a la cantidad de ese producto.'}
+      </span>
+    </div>
+  );
+}
+
+export type ScannedProduct = Product & { packSize?: number | null; matchedPack?: boolean };
+
+/** Unidades que suma una lectura: el paquete completo si se leyó su código. */
+export const scanUnits = (p: ScannedProduct) => (p.matchedPack && p.packSize && p.packSize > 1 ? p.packSize : 1);
+
+// Lector de códigos en el buscador: al dar Enter limpia el campo al instante
+// (así la siguiente lectura no se mezcla con la anterior) y procesa las
+// lecturas una por una, en orden, aunque lleguen muy seguidas. Quien recibe
+// el producto NO debe volver a limpiar el buscador: el lector ya puede estar
+// escribiendo el código siguiente y se perderían dígitos.
+export function useBarcodeScan(clearSearch: () => void, onProduct: (p: ScannedProduct) => void, mode: ScanMode) {
+  const onProductRef = useRef(onProduct);
+  onProductRef.current = onProduct;
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  return (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    const value = e.currentTarget.value.trim();
+    if (!looksLikeScannedCode(value)) return;
+    e.preventDefault();
+    clearSearch();
+    chain.current = chain.current.then(async () => {
+      try {
+        const res = await api.get<{ data: ScannedProduct }>(`/products/barcode/${encodeURIComponent(value)}`);
+        if (mode === 'continuous') okFeedback();
+        onProductRef.current(res.data.data);
+      } catch {
+        errFeedback();
+        toast.error(`No se encontró ningún producto con código ${value}.`);
+      }
+    });
+  };
 }
 
 export function DirectLineRow({ line: l, includeTax, qty, unitCost, onChange, onRemove, qtyRef, costRef, onQtyKeyDown, onCostKeyDown }: {

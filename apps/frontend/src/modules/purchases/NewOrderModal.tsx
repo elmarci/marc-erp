@@ -7,9 +7,9 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { MoneyInput } from '@/components/ui/money-input';
 import { api, getErrorMessage } from '@/services/api';
-import { formatCurrency, formatCost, looksLikeScannedCode } from '@/lib/utils';
+import { formatCurrency, formatCost } from '@/lib/utils';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
-import { SupplierCatalogPicker, useLineFocus } from './purchaseLines';
+import { ScanModePicker, SupplierCatalogPicker, scanUnits, useBarcodeScan, useLineFocus, useScanMode } from './purchaseLines';
 import { Product, Supplier, SupplierCatalogItem } from './types';
 
 export function NewOrderModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
@@ -44,17 +44,28 @@ export function NewOrderModal({ onClose, onCreated }: { onClose: () => void; onC
 
   const { searchRef, qtyRefs, costRefs, focusLine, onQtyEnter, onCostEnter } = useLineFocus();
 
-  // Igual que en Registrar Compra: lo último agregado queda arriba y con foco.
+  const [scanMode, setScanMode] = useScanMode();
+
+  // Igual que en Registrar Compra: lo último agregado queda arriba. En
+  // "Pistoleo continuo" el foco se queda en el buscador y repetir suma.
   const pushTop = (row: { productId: string; name: string; orderedQty: number; unitCost: number }) => {
-    setItems(v => [v.find(i => i.productId === row.productId) ?? row, ...v.filter(i => i.productId !== row.productId)]);
+    const continuous = scanMode === 'continuous';
+    setItems(v => {
+      const existing = v.find(i => i.productId === row.productId);
+      const top = existing
+        ? (continuous ? { ...existing, orderedQty: existing.orderedQty + row.orderedQty } : existing)
+        : row;
+      return [top, ...v.filter(i => i.productId !== row.productId)];
+    });
+    if (continuous) { searchRef.current?.focus(); return; }
     if (items.some(i => i.productId === row.productId)) toast.info(`${row.name} ya estaba en la lista — se movió arriba.`);
     focusLine(row.productId);
   };
 
-  const addProduct = (p: Product) => {
+  const addProduct = (p: Product, units = 1, fromScan = false) => {
     const catalogPrice = catalog?.find(c => c.productId === p.id)?.price;
-    pushTop({ productId: p.id, name: p.name, orderedQty: 1, unitCost: catalogPrice ?? Number(p.costPrice) });
-    setSearch('');
+    pushTop({ productId: p.id, name: p.name, orderedQty: units, unitCost: catalogPrice ?? Number(p.costPrice) });
+    if (!fromScan) setSearch('');
   };
 
   const quickAddFromCatalog = (item: SupplierCatalogItem) =>
@@ -62,17 +73,7 @@ export function NewOrderModal({ onClose, onCreated }: { onClose: () => void; onC
 
   // Escanear código de barras agrega directo el producto a la orden — no
   // hace falta buscarlo ni hacer clic en la lista de coincidencias.
-  const handleScanKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter') return;
-    const value = e.currentTarget.value.trim();
-    if (!looksLikeScannedCode(value)) return;
-    try {
-      const res = await api.get<{ data: Product }>(`/products/barcode/${value}`);
-      addProduct(res.data.data);
-    } catch {
-      toast.error(`No se encontró ningún producto con código ${value}.`);
-    }
-  };
+  const handleScanKeyDown = useBarcodeScan(() => setSearch(''), p => addProduct(p, scanUnits(p), true), scanMode);
 
   const updateItem = (idx: number, field: 'orderedQty' | 'unitCost', val: number) =>
     setItems(v => v.map((i, n) => n === idx ? { ...i, [field]: val } : i));
@@ -135,6 +136,9 @@ export function NewOrderModal({ onClose, onCreated }: { onClose: () => void; onC
           {/* Product search */}
           <div>
             <label className="mb-1 block text-body font-medium">Agregar productos</label>
+            <div className="mb-2">
+              <ScanModePicker mode={scanMode} onChange={m => { setScanMode(m); searchRef.current?.focus(); }} />
+            </div>
             <div className="relative">
               <ScanBarcode className="absolute left-3 top-2.5 h-4 w-4 text-ink-muted" />
               <Input ref={searchRef} className="pl-9" placeholder="Buscar por nombre o escanear código de barras..." value={search}
