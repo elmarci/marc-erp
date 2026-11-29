@@ -4,14 +4,14 @@ import { ScanBarcode } from 'lucide-react';
 import { toast } from 'sonner';
 import { MoneyInput } from '@/components/ui/money-input';
 import { api, getErrorMessage } from '@/services/api';
-import { formatCurrency, formatCost, cn, looksLikeScannedCode, todayLimaDateString } from '@/lib/utils';
+import { formatCurrency, formatCost, cn, todayLimaDateString } from '@/lib/utils';
 import { notifyMarginAlerts, type MarginAlert } from '@/lib/marginAlerts';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { SupplierDocFields, emptyDoc, docPayload, docProblem, type SupplierDoc } from './SupplierDocuments';
 import { PaymentLeg, PaymentLegsEditor, PaymentStatusPicker, legsMatch } from './payment';
 import { Btn, Field, Modal, Panel, Segmented, Toggle, fieldCls } from '@/components/erp';
 import { OrderDetail, Payer, Product, Supplier, SupplierCatalogItem } from './types';
-import { DirectLineRow, SupplierCatalogPicker, useLineFocus, type DirectLine } from './purchaseLines';
+import { DirectLineRow, ScanModePicker, SupplierCatalogPicker, scanUnits, useBarcodeScan, useLineFocus, useScanMode, type DirectLine } from './purchaseLines';
 
 export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => void; onCreated: (order: OrderDetail) => void }) {
   const queryClient = useQueryClient();
@@ -77,35 +77,36 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
 
   const { searchRef, qtyRefs, costRefs, focusLine, onQtyEnter, onCostEnter } = useLineFocus();
 
-  // Lo último escaneado/agregado va siempre arriba de la lista, con el foco
-  // en Cantidad. Si ya estaba, se sube al primer lugar (sin duplicarlo).
-  const addLine = (p: { id: string; name: string; isBulk?: boolean; bulkUnit?: string | null; trackExpiry?: boolean }, defaultCost: number) => {
+  const [scanMode, setScanMode] = useScanMode();
+
+  // Lo último escaneado/agregado va siempre arriba de la lista. En "Ir a
+  // cantidad" el foco pasa a Cantidad y repetir un producto solo lo sube;
+  // en "Pistoleo continuo" el foco se queda en el buscador y repetirlo suma.
+  const addLine = (p: { id: string; name: string; isBulk?: boolean; bulkUnit?: string | null; trackExpiry?: boolean }, defaultCost: number, units = 1, fromScan = false) => {
+    const continuous = scanMode === 'continuous';
     setLines(v => {
       const existing = v.find(l => l.productId === p.id);
       const rest = v.filter(l => l.productId !== p.id);
-      return [existing ?? {
-        productId: p.id, name: p.name, isBulk: !!p.isBulk, bulkUnit: p.bulkUnit ?? null,
-        isBonus: false, quantity: '1', unitCost: String(defaultCost),
-        useBulkEntry: false, sacks: '', weightPerSack: '', totalCost: '',
-        trackExpiry: !!p.trackExpiry, batchNumber: '', expiryDate: '',
-      }, ...rest];
+      const line: DirectLine = existing
+        ? (continuous && !existing.useBulkEntry
+          ? { ...existing, quantity: String((Number(existing.quantity) || 0) + units) }
+          : existing)
+        : {
+          productId: p.id, name: p.name, isBulk: !!p.isBulk, bulkUnit: p.bulkUnit ?? null,
+          isBonus: false, quantity: String(units), unitCost: String(defaultCost),
+          useBulkEntry: false, sacks: '', weightPerSack: '', totalCost: '',
+          trackExpiry: !!p.trackExpiry, batchNumber: '', expiryDate: '',
+        };
+      return [line, ...rest];
     });
+    if (!fromScan) setSearch('');
+    if (continuous) { searchRef.current?.focus(); return; }
     if (lines.some(l => l.productId === p.id)) toast.info(`${p.name} ya estaba en la lista — se movió arriba.`);
-    setSearch('');
     focusLine(p.id);
   };
 
-  const handleScanKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter') return;
-    const value = e.currentTarget.value.trim();
-    if (!looksLikeScannedCode(value)) return;
-    try {
-      const res = await api.get<{ data: Product }>(`/products/barcode/${value}`);
-      addLine(res.data.data, Number(res.data.data.costPrice));
-    } catch {
-      toast.error(`No se encontró ningún producto con código ${value}.`);
-    }
-  };
+  const handleScanKeyDown = useBarcodeScan(() => setSearch(''),
+    p => addLine(p, Number(p.costPrice), scanUnits(p), true), scanMode);
 
   const updateLine = (idx: number, patch: Partial<DirectLine>) =>
     setLines(v => v.map((l, n) => n === idx ? { ...l, ...patch } : l));
@@ -254,6 +255,7 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
         <Panel title="Productos" meta={lines.length ? `${lines.length} ${lines.length === 1 ? 'producto' : 'productos'}` : undefined}
           bodyClassName="flex flex-col">
           <div className="flex flex-col gap-2 border-b border-line p-3">
+            <ScanModePicker mode={scanMode} onChange={m => { setScanMode(m); searchRef.current?.focus(); }} />
             <div className="relative">
               <ScanBarcode className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-muted" />
               <input ref={searchRef} className={cn(fieldCls, 'pl-8')} placeholder="Buscar por nombre o escanear el código de barras"
