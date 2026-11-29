@@ -30,7 +30,7 @@ export function PromoCarousel({ offers }: { offers: Offer[] }) {
     if (canAutoAddPack(offer)) {
       autoAddPack(offer, addBundle)
       flyToCart()
-      toast.success('Paquete agregado')
+      toast.success(offer.type === 'COMBO' ? 'Combo agregado' : 'Paquete agregado')
       return
     }
     setOpenOfferId(offer.id)

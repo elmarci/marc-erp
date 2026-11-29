@@ -37,6 +37,30 @@ export interface CartItem {
   // físico: sin tope de stock en el carrito, y al cobrar el backend repone lo
   // que falta con un ajuste automático de inventario.
   autoAdjust?: boolean;
+  // Línea que forma parte de una promo armada (combo fijo, paquete a elegir,
+  // lleva N paga M): todas las líneas con el mismo promo.key se muestran y se
+  // cobran como UNA promo, y solo se cambian o quitan juntas (ver
+  // pos/autoOffers.ts). Las cantidades de cada producto no se editan sueltas.
+  promo?: PromoLine;
+  // Descuento simple (% o S/) con el que entró la línea, para registrar el
+  // uso de esa oferta.
+  promotionId?: string;
+}
+
+export interface PromoLine {
+  /** Identifica el grupo dentro del carrito. */
+  key: string;
+  /** Id de la promoción. */
+  id: string;
+  name: string;
+  /** fixed = combo fijo o paquete de un solo producto (se suma de a uno); mix = se eligió la mezcla. */
+  kind: 'fixed' | 'mix';
+  /** Cuántas veces entra la promo en el grupo. */
+  count: number;
+  /** Lo que se cobra por todo el grupo. */
+  total: number;
+  /** Lo que lleva, para el carrito y el ticket: "4 Pan francés + 1 Leche". */
+  detail: string;
 }
 
 export interface CartPayment {
@@ -98,6 +122,8 @@ interface PosState {
   clearCashSession: () => void;
   addItem: (item: Omit<CartItem, 'subtotal'>) => { addedQuantity: number; finalQuantity: number; capped: boolean };
   updateQuantity: (productId: string, quantity: number) => { finalQuantity: number; capped: boolean };
+  /** Reemplaza todas las líneas de la promo `key` por `lines` (vacío = la quita). */
+  setPromoGroup: (key: string, lines: Array<Omit<CartItem, 'subtotal'>>) => void;
   renameItem: (productId: string, name: string) => void;
   setBottleDepositChoice: (productId: string, choice: 'CHARGE' | 'LOAN' | null, debtorLabel?: string) => void;
   updateDiscount: (productId: string, discountAmount: number, discountPercent: number) => void;
@@ -223,6 +249,16 @@ export const usePosStore = create<PosState>()((set, get) => ({
     );
     set({ items: updatedItems, ...recalcTotals(updatedItems, globalDiscountAmount, globalDiscountPercent, payments, couponDiscountPercent, pointsDiscountAmount) });
     return { finalQuantity: finalQty, capped: finalQty < quantity };
+  },
+
+  setPromoGroup: (key, lines) => {
+    const { items, globalDiscountAmount, globalDiscountPercent, payments, couponDiscountPercent, pointsDiscountAmount } = get();
+    const at = items.findIndex((i) => i.promo?.key === key);
+    const rest = items.filter((i) => i.promo?.key !== key);
+    const fresh = lines.map((l) => ({ ...l, subtotal: calcItemSubtotal(l) }));
+    const pos = at < 0 ? rest.length : items.slice(0, at).filter((i) => i.promo?.key !== key).length;
+    const updatedItems = [...rest.slice(0, pos), ...fresh, ...rest.slice(pos)];
+    set({ items: updatedItems, ...recalcTotals(updatedItems, globalDiscountAmount, globalDiscountPercent, payments, couponDiscountPercent, pointsDiscountAmount) });
   },
 
   renameItem: (productId, name) => {

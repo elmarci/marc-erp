@@ -7,7 +7,8 @@ import { withOrderNumber, withSaleNumber } from '../../utils/sequence';
 import { deliveryService } from '../delivery/delivery.service';
 import { storeDeliveryFee, cardFee, CARD_FEE_PERCENT, DELIVERY_MIN_ORDER } from './deliveryFee';
 import { buildTracking } from './orderTracking';
-import { discountPrices, packInfo, pickPrice } from './storePricing';
+import { discountPrices, pickPrice } from './storePricing';
+import { allocate, isGroupPromo, promoCount, promoTotal, savingsByPromotion } from '../promotions/promoMath';
 import { orderAccessKey, isValidOrderKey } from './orderAccess';
 import { loadOptionGroups, groupsForProduct, optionsText, type OptionGroup } from './storeOptions';
 
@@ -347,9 +348,10 @@ export class StoreService {
     return prisma.promotion.findMany({
       where: {
         isActive: true, showInStore: true,
-        // La tienda online vende unidades sueltas: una promo armada sobre
-        // paquetes/cajas se aplica solo en el punto de venta.
-        products: { none: { asPack: true } },
+        // Un descuento (% / S/) sobre el paquete/caja se aplica solo en el
+        // punto de venta. Las promos armadas sobre paquetes (ej. 2 six pack
+        // de Mike's a elegir sabores) sí salen en la tienda.
+        NOT: { type: { in: ['PERCENTAGE_DISCOUNT', 'FIXED_DISCOUNT', 'HAPPY_HOUR'] }, products: { some: { asPack: true } } },
         startDate: { lte: now },
         OR: [{ endDate: null }, { endDate: { gte: now } }],
       },
@@ -362,7 +364,10 @@ export class StoreService {
               // una relación Prisma armada hacia Category todavía, y no
               // todas las promos la usan) — se deriva de los productos
               // reales que trae cada oferta, que sí siempre están.
-              select: { id: true, name: true, salePrice: true, imageUrl: true, category: { select: { id: true, name: true } } },
+              select: {
+                id: true, name: true, salePrice: true, imageUrl: true, category: { select: { id: true, name: true } },
+                packSize: true, packPrice: true, packLabel: true,
+              },
             },
           },
         },
@@ -411,10 +416,27 @@ export class StoreService {
       }
     }
 
+    // Precios: los decide el servidor (ver storePricing.ts y
+    // promotions/promoMath.ts). Las ofertas son las mismas que muestra la
+    // tienda (getActiveOffers).
+    const promos = await this.getActiveOffers();
+    const promoById = new Map(promos.map(p => [p.id, p]));
+    const promoRow = (item: (typeof resolvedItems)[number]) =>
+      item.offerId ? promoById.get(item.offerId)?.products.find(pp => pp.productId === item.realProductId) : undefined;
+
     // Presentación paquete/caja (ej. Golden x20 a S/ 3.50): solo si el
-    // producto la tiene configurada en el ERP; nunca en paquetes de ofertas.
+    // producto la tiene configurada en el ERP. En una promo armada manda la
+    // promo: si es sobre el paquete (asPack), cada unidad pedida es un paquete.
     const unitsPerSaleOf = (item: (typeof resolvedItems)[number]) => {
-      if (!item.pack || item.offerId) return 1;
+      if (item.offerId) {
+        if (!promoRow(item)?.asPack) return 1;
+        const product = productMap.get(item.realProductId)!;
+        if (!product.packSize || product.packSize < 2 || product.packPrice == null) {
+          throw new BusinessError(`"${product.name}" ya no se vende por paquete. Quita la promo del carrito y agrégala de nuevo.`);
+        }
+        return product.packSize;
+      }
+      if (!item.pack) return 1;
       const product = productMap.get(item.realProductId)!;
       if (!product.packSize || product.packSize < 2 || product.packPrice == null) {
         throw new BusinessError(`"${product.name}" ya no se vende por paquete. Quítalo del carrito y agrégalo de nuevo.`);
@@ -450,27 +472,73 @@ export class StoreService {
       }
     }
 
-    // Precios: los decide el servidor (ver storePricing.ts). Las ofertas son
-    // las mismas que muestra la tienda (getActiveOffers).
-    const promos = (await this.getActiveOffers()).map(p => ({
-      ...p, products: p.products.map(pp => ({ productId: pp.productId, quantity: pp.quantity, product: { salePrice: pp.product.salePrice } })),
-    }));
-    const promoById = new Map(promos.map(p => [p.id, p]));
-    // Unidades pedidas por paquete: solo valen paquetes completos.
-    const bundleUnits = new Map<string, number>();
-    for (const item of resolvedItems) {
-      if (item.offerId) bundleUnits.set(item.offerId, (bundleUnits.get(item.offerId) ?? 0) + item.quantity);
-    }
-
+    // Promos armadas (combo fijo, paquete a elegir, lleva N paga M): todas
+    // las líneas de una misma promo se validan juntas. Un combo fijo tiene
+    // que venir EXACTO como está definido (antes se podían elegir 6 del
+    // producto más caro); si no cuadra, se rechaza el pedido en vez de
+    // cobrar algo que no es la promo.
+    type OrderLine = {
+      productId: string; name: string; imageUrl: string | null; quantity: number; unitPrice: number;
+      subtotal: number; unitsPerSale: number; options: string | null;
+      promotionId?: string; promoGroup?: string; promoCount?: number;
+    };
     const optionGroups = await loadOptionGroups();
     const categories = await prisma.category.findMany({
       where: { id: { in: [...new Set(products.map(p => p.categoryId))] } },
       select: { id: true, parentId: true },
     });
     const parentOf = new Map(categories.map(c => [c.id, c.parentId]));
+    // Opciones de despacho (pierna/pecho, helada…). En productos que vienen
+    // dentro de una promo no se exige elegir: la promo ya se armó.
+    const optionsOf = (product: (typeof products)[number], item: (typeof resolvedItems)[number], required: boolean) => {
+      const applicable = groupsForProduct(optionGroups, {
+        id: product.id, categoryId: product.categoryId, category: { parentId: parentOf.get(product.categoryId) ?? null },
+      });
+      return optionsText(required ? applicable : applicable.map(g => ({ ...g, required: false })), item.options, product.name);
+    };
 
-    let subtotal = 0;
-    const orderItems = resolvedItems.map(item => {
+    const promoLines: OrderLine[] = [];
+    const byOffer = new Map<string, typeof resolvedItems>();
+    for (const item of resolvedItems) {
+      if (!item.offerId) continue;
+      byOffer.set(item.offerId, [...(byOffer.get(item.offerId) ?? []), item]);
+    }
+    for (const [offerId, items] of byOffer) {
+      const promo = promoById.get(offerId);
+      if (!promo || !isGroupPromo(promo.type)) {
+        throw new BusinessError('Una promo de tu carrito ya no está vigente. Quítala y revisa las ofertas de hoy.');
+      }
+      const def = {
+        type: promo.type, value: Number(promo.value), buyQuantity: promo.buyQuantity, getQuantity: promo.getQuantity,
+        products: promo.products.map(pp => ({ productId: pp.productId, quantity: pp.quantity })),
+      };
+      const picks = items.map(item => {
+        const product = productMap.get(item.realProductId)!;
+        const units = unitsPerSaleOf(item);
+        const price = units > 1 ? Number(product.packPrice) : Number(product.salePrice);
+        return { productId: item.realProductId, qty: item.quantity, price, units, item };
+      });
+      const count = promoCount(def, picks);
+      if (count === null) {
+        throw new BusinessError(`"${promo.name}" no está completa o no coincide con la promo. Quítala del carrito y vuelve a agregarla.`);
+      }
+      for (const line of allocate(promoTotal(def, picks, count), picks)) {
+        const product = productMap.get(line.productId)!;
+        promoLines.push({
+          productId: line.productId,
+          name: line.units > 1 ? `${product.name} (${product.packLabel || 'Paquete'} x${line.units})` : product.name,
+          imageUrl: product.imageUrl,
+          quantity: line.qty,
+          unitPrice: line.unitPrice,
+          subtotal: Math.round(line.unitPrice * line.qty * 100) / 100,
+          unitsPerSale: line.units,
+          options: optionsOf(product, line.item, false),
+          promotionId: promo.id, promoGroup: promo.id, promoCount: count,
+        });
+      }
+    }
+
+    const plainItems = resolvedItems.filter(item => !item.offerId).map((item): OrderLine => {
       const product = productMap.get(item.realProductId)!;
       const salePrice = Number(product.salePrice);
       const unitsPerSale = unitsPerSaleOf(item);
@@ -478,33 +546,19 @@ export class StoreService {
       if (unitsPerSale > 1) {
         // Mismo precio de paquete que cobra el POS.
         unitPrice = Number(product.packPrice);
-      } else if (item.offerId) {
-        const promo = promoById.get(item.offerId);
-        const pack = promo && promo.products.some(pp => pp.productId === item.realProductId) ? packInfo(promo) : null;
-        const complete = pack && (bundleUnits.get(item.offerId)! % pack.totalQty === 0);
-        unitPrice = pack && complete ? Math.min(pack.perUnit, salePrice) : salePrice;
       } else {
         const candidates = promos
-          .filter(p => p.products.some(pp => pp.productId === item.realProductId))
+          .filter(p => p.products.some(pp => pp.productId === item.realProductId && !pp.asPack))
           .flatMap(p => discountPrices(salePrice, p));
         unitPrice = pickPrice(item.unitPrice, candidates, salePrice);
       }
       const itemSubtotal = Math.round(unitPrice * item.quantity * 100) / 100;
-      subtotal += itemSubtotal;
       // El nombre puede traer el peso elegido ("Pollo (0.5 kg)"), pero
       // siempre empieza con el nombre real del producto.
       const name = unitsPerSale > 1
         ? `${product.name} (${product.packLabel || 'Paquete'} x${unitsPerSale})`
         : item.name && item.name.startsWith(product.name) ? item.name.slice(0, 160) : product.name;
-      // Opciones de despacho (pierna/pecho, helada…). En productos que
-      // vienen dentro de una oferta no se exige elegir: el combo ya se armó.
-      const applicable = groupsForProduct(optionGroups, {
-        id: product.id, categoryId: product.categoryId, category: { parentId: parentOf.get(product.categoryId) ?? null },
-      });
-      const options = optionsText(
-        item.offerId ? applicable.map(g => ({ ...g, required: false })) : applicable,
-        item.options, product.name,
-      );
+      const options = optionsOf(product, item, true);
       return {
         productId: item.realProductId,  // siempre guardar el ID real del producto
         name,
@@ -516,7 +570,8 @@ export class StoreService {
         options,
       };
     });
-    subtotal = Math.round(subtotal * 100) / 100;
+    const orderItems = [...plainItems, ...promoLines];
+    const subtotal = Math.round(orderItems.reduce((s, i) => s + i.subtotal, 0) * 100) / 100;
     if (data.deliveryType === 'DELIVERY' && subtotal < DELIVERY_MIN_ORDER) {
       throw new BusinessError(`La compra mínima para delivery es S/ ${DELIVERY_MIN_ORDER.toFixed(2)} en productos.`);
     }
@@ -760,6 +815,13 @@ export class StoreService {
       const products = await tx.product.findMany({ where: { id: { in: productIds } } });
       const productMap = new Map(products.map(p => [p.id, p]));
 
+      const promoOriginal = (item: (typeof order.items)[number]) => {
+        const product = productMap.get(item.productId);
+        if (!item.promoGroup || !product) return Number(item.unitPrice);
+        const normal = item.unitsPerSale > 1 && product.packPrice != null ? Number(product.packPrice) : Number(product.salePrice);
+        return Math.max(normal, Number(item.unitPrice));
+      };
+
       // Calculate sale totals
       let subtotal = 0;
       const saleItems = order.items.map(item => {
@@ -772,10 +834,15 @@ export class StoreService {
           unitsPerSale: item.unitsPerSale,
           quantity: item.quantity,
           unitPrice: Number(item.unitPrice),
-          originalPrice: Number(item.unitPrice),
-          discountAmount: 0,
+          // En una promo armada se guarda el precio normal y el descuento,
+          // igual que en el POS, para saber cuánto se rebajó con la promo.
+          originalPrice: promoOriginal(item),
+          discountAmount: Math.max(0, Math.round((promoOriginal(item) - Number(item.unitPrice)) * 100) / 100),
           discountPercent: 0,
           subtotal: Number(item.subtotal),
+          promotionId: item.promotionId,
+          promoGroup: item.promoGroup,
+          promoCount: item.promoCount,
           // Costo en el momento de la venta — sin esto (bug real, ya
           // corregido) toda venta generada desde un pedido web quedaba con
           // costPrice vacío, y el reporte de margen la trata como costo 0
@@ -839,6 +906,12 @@ export class StoreService {
           },
         },
       });
+
+      // Uso de cada promo en esta venta (Ofertas muestra cuántas veces se usó).
+      const applications = savingsByPromotion(saleItems.map(i => ({ ...i, quantity: Number(i.quantity) })));
+      if (applications.length) {
+        await tx.promotionApplication.createMany({ data: applications.map(a => ({ ...a, saleId: sale.id })) });
+      }
 
       // Canje de puntos: resta atómica con resguardo — si por cualquier
       // motivo el cliente ya no tiene suficientes puntos al momento de

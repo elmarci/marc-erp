@@ -68,7 +68,13 @@ export interface Offer {
   endDate: string | null
   products: Array<{
     quantity: number   // sólo tiene significado real para COMBO — el resto siempre manda 1
-    product: { id: string; name: string; salePrice: number; imageUrl: string | null; category: { id: string; name: string } | null }
+    // true = la promo es sobre el paquete/caja del producto (six pack): cada
+    // unidad de la promo es un paquete, al precio del paquete.
+    asPack?: boolean
+    product: {
+      id: string; name: string; salePrice: number; imageUrl: string | null; category: { id: string; name: string } | null
+      packSize?: number | null; packPrice?: number | string | null; packLabel?: string | null
+    }
   }>
 }
 

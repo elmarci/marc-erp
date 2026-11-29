@@ -6,9 +6,9 @@
 // siempre un precio legítimo calculado acá:
 //   - Producto suelto: precio de venta, o el precio con una oferta de
 //     descuento activa en la tienda que incluya ese producto.
-//   - Paquete (id "bundle-<oferta>-<producto>"): precio por unidad del
-//     paquete, calculado igual que en la tienda (AddOfferModal.getPackInfo),
-//     y solo si se piden paquetes completos; si no, precio normal.
+//   - Promo armada (id "bundle-<oferta>-<producto>"): se valida y se cobra
+//     en store.service con promotions/promoMath.ts (combo fijo exacto,
+//     paquete a elegir completo).
 // Nunca se cobra MENOS que el precio legítimo más bajo, y nunca más que el
 // precio de venta.
 
@@ -35,24 +35,6 @@ export function discountPrices(salePrice: number, promo: PromoForPricing): numbe
     return promo.valueType === 'FIXED' ? [Math.max(0, r2(salePrice - v)), pct] : [pct];
   }
   return [];
-}
-
-export function packInfo(promo: PromoForPricing): { totalQty: number; perUnit: number } | null {
-  if (promo.products.length === 0) return null;
-  if (promo.type === 'BUNDLE_PRICE' || promo.type === 'COMBO') {
-    const totalQty = promo.type === 'COMBO'
-      ? promo.products.reduce((s, p) => s + (p.quantity || 1), 0)
-      : promo.getQuantity ?? promo.products.length;
-    if (totalQty <= 0) return null;
-    return { totalQty, perUnit: r2(Number(promo.value) / totalQty) };
-  }
-  if (promo.type === 'BUY_X_GET_Y') {
-    const buy = promo.buyQuantity ?? 2;
-    const get = promo.getQuantity ?? 3;
-    const total = r2(Number(promo.products[0].product.salePrice) * buy);
-    return { totalQty: get, perUnit: r2(total / get) };
-  }
-  return null;
 }
 
 // El precio legítimo más bajo que sea >= al que pidió el cliente (con un

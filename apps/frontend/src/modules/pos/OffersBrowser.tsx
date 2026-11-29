@@ -4,7 +4,7 @@ import { BareDialog } from '@/components/erp';
 import { cn, formatCurrency } from '@/lib/utils';
 import { usePosStore } from '@/stores/posStore';
 import { ProductThumb } from './ProductThumb';
-import { addCombo, addOfferProduct, discountedPrice, offerTag, setOfferScanHandler, useLiveOffers, type Offer } from './autoOffers';
+import { addOfferProduct, addPromo, discountedPrice, offerTag, promoKind, promoUnits, setOfferScanHandler, useLiveOffers, type Offer } from './autoOffers';
 import { CameraScanner, isCameraScanSupported } from './CameraScanner';
 
 type Kind = 'discount' | 'pack' | 'combo';
@@ -25,6 +25,8 @@ interface Entry {
   codes: string[];
   inCart: boolean;
   noStock: boolean;
+  /** Paquete a elegir: el botón abre el selector. */
+  mix?: boolean;
 }
 
 const KIND_LABEL: Record<Kind | 'all', string> = { all: 'Todas', discount: 'Descuentos', pack: 'Packs', combo: 'Combos' };
@@ -73,6 +75,23 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
           codes: o.products.flatMap((e) => codesOf(e.product)),
           inCart: o.products.some((e) => cartIds.has(e.product.id)),
           noStock: o.products.some(({ quantity, product }) => product.currentStock < (quantity ?? 1)),
+        });
+        continue;
+      }
+      if (promoKind(o) === 'mix') {
+        // Paquete a elegir (sabores de Mike's…): una sola fila, se elige al agregar.
+        const per = promoUnits(o);
+        const maxPrice = Math.max(...o.products.map((e) => Number(e.product.salePrice)));
+        const total = o.type === 'BUNDLE_PRICE' ? Number(o.value) : maxPrice * (o.buyQuantity ?? 2);
+        out.push({
+          key: o.id, offer: o, kind: 'pack', name: o.name,
+          detail: `Elige entre: ${o.products.map((e) => e.product.name).join(', ')}`,
+          price: total, oldPrice: maxPrice * per, saving: Math.max(0, maxPrice * per - total),
+          categories: [...new Set(o.products.map((e) => e.product.category?.name).filter(Boolean))],
+          codes: o.products.flatMap((e) => codesOf(e.product)),
+          inCart: o.products.some((e) => cartIds.has(e.product.id)),
+          noStock: o.products.reduce((s, e) => s + Math.max(0, e.product.currentStock), 0) < per,
+          mix: true,
         });
         continue;
       }
@@ -205,9 +224,9 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
                         : <ProductThumb name={e.name} imageUrl={e.product?.imageUrl} className="h-12 w-12" />}
                       <div className="min-w-0 flex-1">
                         <p className="line-clamp-2 text-sm font-medium leading-snug">{e.name}</p>
-                        {e.kind === 'combo' && <p className="line-clamp-1 text-xs text-muted-foreground">{e.detail}</p>}
+                        {(e.kind === 'combo' || e.mix) && <p className="line-clamp-2 text-xs text-muted-foreground">{e.detail}</p>}
                         <p className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-sm tabular-nums">
-                          <span className="font-semibold">{e.kind === 'pack' ? `${units} por ${formatCurrency(e.price)}` : formatCurrency(e.price)}</span>
+                          <span className="font-semibold">{e.kind === 'pack' ? `${e.mix ? promoUnits(e.offer) : units} por ${formatCurrency(e.price)}` : formatCurrency(e.price)}</span>
                           {e.oldPrice > e.price && <span className="text-xs text-muted-foreground line-through">{formatCurrency(e.oldPrice)}</span>}
                           {e.kind !== 'combo' && <span className="rounded bg-primary/10 px-1.5 text-[11px] font-semibold leading-5 text-primary">{offerTag(e.offer)}</span>}
                         </p>
@@ -219,9 +238,9 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
                       </div>
                       <button disabled={e.noStock}
                         aria-label={`Agregar ${e.name}`}
-                        onClick={(ev) => { ev.currentTarget.blur(); if (e.kind === 'combo') addCombo(e.offer); else if (e.product) addOfferProduct(e.offer, e.product); }}
-                        className="flex h-10 min-w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 px-2 text-sm font-semibold text-primary active:scale-95 disabled:opacity-40">
-                        {e.kind === 'pack' ? `+${units}` : <Plus className="h-5 w-5" />}
+                        onClick={(ev) => { ev.currentTarget.blur(); if (e.kind !== 'discount') addPromo(e.offer); else if (e.product) addOfferProduct(e.offer, e.product); }}
+                        className="flex h-10 min-w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 px-3 text-sm font-semibold text-primary active:scale-95 disabled:opacity-40">
+                        {e.mix ? 'Elegir' : e.kind === 'pack' ? `+${units}` : <Plus className="h-5 w-5" />}
                       </button>
                     </li>
                   );

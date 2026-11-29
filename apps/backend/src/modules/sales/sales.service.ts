@@ -9,6 +9,7 @@ import { couponsService } from '../coupons/coupons.service';
 import { withSaleNumber } from '../../utils/sequence';
 import { inventoryAlertsService } from '../inventory/inventory-alerts.service';
 import { cardCommission, isCardMethod } from '../../utils/commission';
+import { isGroupPromo, promoCount, promoTotal, savingsByPromotion } from '../promotions/promoMath';
 
 interface SaleItemInput {
   productId: string;
@@ -23,6 +24,12 @@ interface SaleItemInput {
   // true = permitir vender más de lo que dice el sistema: la diferencia entra
   // como ajuste automático de inventario (ver create).
   autoAdjust?: boolean;
+  // Promo con la que entró la línea. promoGroup junta las líneas de UNA promo
+  // armada (combo fijo, paquete a elegir…) y promoCount dice cuántas veces
+  // entra; ver validatePromoGroups.
+  promotionId?: string;
+  promoGroup?: string;
+  promoCount?: number;
 }
 
 interface BottleDepositItemInput {
@@ -140,6 +147,48 @@ function buildSalesWhere(query: Omit<ListSalesQuery, 'page' | 'limit' | 'sortBy'
 }
 
 export class SalesService {
+  /**
+   * Revisa que cada promo armada del carrito sea de verdad la promo: los
+   * productos y cantidades que pide (en un combo fijo, exactas), la
+   * presentación (unidad o paquete) y que se cobre lo que cuesta la promo.
+   */
+  private async validatePromoGroups(items: SaleItemInput[], products: Array<{ id: string; name: string; salePrice: unknown; packPrice: unknown }>) {
+    const groups = new Map<string, SaleItemInput[]>();
+    for (const i of items) if (i.promoGroup) groups.set(i.promoGroup, [...(groups.get(i.promoGroup) ?? []), i]);
+    if (groups.size === 0) return;
+    const ids = [...new Set([...groups.values()].flat().map((i) => i.promotionId).filter((x): x is string => !!x))];
+    const promos = await prisma.promotion.findMany({ where: { id: { in: ids } }, include: { products: true } });
+    for (const lines of groups.values()) {
+      const promo = promos.find((p) => p.id === lines[0].promotionId);
+      if (!promo || !isGroupPromo(promo.type) || lines.some((l) => l.promotionId !== promo.id)) {
+        throw new BusinessError('Una promo del carrito ya no existe. Quítala y vuelve a agregarla.');
+      }
+      if (!promo.isActive) throw new BusinessError(`La promo "${promo.name}" ya no está activa. Quítala del carrito.`);
+      const picks = lines.map((l) => {
+        const row = promo.products.find((pp) => pp.productId === l.productId);
+        if (!row || !!row.asPack !== !!l.sellAsPack) {
+          throw new BusinessError(`"${promo.name}" no coincide con la promo. Quítala y vuelve a agregarla.`);
+        }
+        const product = products.find((p) => p.id === l.productId)!;
+        const price = l.unitPrice ?? (l.sellAsPack ? Number(product.packPrice) : Number(product.salePrice));
+        return { productId: l.productId, qty: l.quantity, price, charged: (price - (l.discountAmount ?? 0)) * l.quantity };
+      });
+      const def = {
+        type: promo.type, value: Number(promo.value), buyQuantity: promo.buyQuantity, getQuantity: promo.getQuantity,
+        products: promo.products.map((pp) => ({ productId: pp.productId, quantity: pp.quantity })),
+      };
+      const count = promoCount(def, picks);
+      if (count === null || count !== (lines[0].promoCount ?? count)) {
+        throw new BusinessError(`"${promo.name}" no está completa o no coincide con la promo. Quítala y vuelve a agregarla.`);
+      }
+      const expected = promoTotal(def, picks, count);
+      const charged = picks.reduce((s, k) => s + k.charged, 0);
+      if (Math.abs(charged - expected) > 0.011) {
+        throw new BusinessError(`"${promo.name}" debe cobrarse S/ ${expected.toFixed(2)} y en el carrito suma S/ ${charged.toFixed(2)}. Quítala y vuelve a agregarla.`);
+      }
+    }
+  }
+
   // Una venta reenviada con el mismo clientSaleId (típico de la cola sin
   // internet: el servidor la guardó pero la respuesta no llegó y el equipo la
   // vuelve a mandar) devuelve la venta ya creada en vez de duplicarla. La
@@ -268,6 +317,12 @@ export class SalesService {
         ? Number(product.costPrice)
         : Number(product.lastPurchaseCost);
 
+    // Promos armadas: cada grupo tiene que ser exactamente la promo (un combo
+    // fijo con sus cantidades, un paquete a elegir completo) y cobrar lo que
+    // dice la promo. Al sincronizar una venta offline no se bloquea: ya se
+    // cobró al cliente (la promo pudo vencer mientras no había internet).
+    if (!input.isOfflineSync) await this.validatePromoGroups(input.items, products);
+
     // Envases: sólo se puede cobrar/prestar garantía de un producto que
     // realmente está en esta venta y que de verdad maneja envase retornable.
     for (const bd of input.bottleDeposits ?? []) {
@@ -322,6 +377,9 @@ export class SalesService {
         unit: product.isMiscItem ? null : (isPack ? 'paq' : (product.isBulk ? (product.bulkUnit ?? 'kg') : 'und')),
         productBarcode: isPack ? (product.packBarcode ?? product.barcode) : product.barcode,
         unitsPerSale,
+        promotionId: item.promotionId,
+        promoGroup: item.promoGroup,
+        promoCount: item.promoGroup ? item.promoCount : undefined,
       };
     });
 
@@ -469,6 +527,12 @@ export class SalesService {
           cashier: { select: { id: true, firstName: true, lastName: true } },
         },
       });
+
+      // Uso de cada promo en esta venta (Ofertas muestra cuántas veces se usó).
+      const applications = savingsByPromotion(saleItems);
+      if (applications.length) {
+        await tx.promotionApplication.createMany({ data: applications.map((a) => ({ ...a, saleId: newSale.id })) });
+      }
 
       // Reducir stock y registrar movimientos (ver abajo).
 
@@ -658,6 +722,7 @@ export class SalesService {
         items: {
           include: {
             product: { select: { id: true, name: true, barcode: true, imageUrl: true } },
+            promotion: { select: { id: true, name: true } },
           },
         },
         payments: true,

@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Ban, Printer } from 'lucide-react';
 import { useState } from 'react';
 import { ReceiptModal, type ReceiptData } from '@/modules/pos/ReceiptModal';
+import { groupReceiptItems } from '@/modules/pos/receiptShared';
 import { toast } from 'sonner';
 import { Btn, Panel, StatusBadge, tableCls, tdCls, thCls, useConfirm } from '@/components/erp';
 import { api, getErrorMessage } from '@/services/api';
@@ -29,7 +30,7 @@ export function SaleDetailPage() {
         discountAmount: number; status: string; createdAt: string; documentType: string; notes: string | null;
         cashier: { firstName: string; lastName: string };
         customer: { firstName: string; lastName: string } | null;
-        items: Array<{ id: string; productName: string; quantity: number; unitPrice: number; subtotal: number; unit: string | null }>;
+        items: Array<{ id: string; productName: string; quantity: number; unitPrice: number; subtotal: number; unit: string | null; promoGroup?: string | null; promoCount?: number | null; promotion?: { name: string } | null }>;
         payments: Array<{ method: string; amount: number; commissionAmount?: number }>;
         commissionAmount?: number; commissionPercent?: number;
         amountTendered?: number; changeAmount?: number; pointsEarned?: number; pointsRedeemed?: number;
@@ -121,7 +122,10 @@ export function SaleDetailPage() {
             <tbody>
               {sale.items.map((item) => (
                 <tr key={item.id}>
-                  <td className={tdCls}>{item.productName}</td>
+                  <td className={tdCls}>
+                    {item.productName}
+                    {item.promotion && <span className="ml-1.5 text-meta text-ink-muted">· {item.promotion.name}</span>}
+                  </td>
                   <td className={cn(tdCls, 'text-right tabular-nums')}>{Number(item.quantity)}{item.unit ? <span className="ml-1 text-meta text-ink-muted">{item.unit}</span> : null}</td>
                   <td className={cn(tdCls, 'text-right tabular-nums')}>{formatCurrency(item.unitPrice)}</td>
                   <td className={cn(tdCls, 'text-right font-medium tabular-nums')}>{formatCurrency(item.subtotal)}</td>
@@ -150,7 +154,10 @@ export function SaleDetailPage() {
             customerName: sale.customer ? `${sale.customer.firstName} ${sale.customer.lastName}` : null,
             documentType: sale.documentType,
             notes: sale.notes,
-            items: sale.items.map(i => ({ productName: i.productName, quantity: i.quantity, unitPrice: i.unitPrice, subtotal: i.subtotal, unit: i.unit ?? undefined })),
+            items: groupReceiptItems(sale.items, (i) => ({
+              name: i.productName, quantity: Number(i.quantity), unitPrice: Number(i.unitPrice), subtotal: Number(i.subtotal), unit: i.unit ?? undefined,
+              promo: i.promoGroup ? { key: i.promoGroup, name: i.promotion?.name ?? 'Promo', count: i.promoCount ?? 1 } : null,
+            })),
             subtotal: sale.subtotal,
             discountAmount: sale.discountAmount,
             taxAmount: sale.taxAmount,

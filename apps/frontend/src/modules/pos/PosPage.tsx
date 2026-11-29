@@ -16,6 +16,8 @@ import { autoDiscountFor, useAutoOffers } from './autoOffers';
 import { PosPaymentModal } from './PosPaymentModal';
 import { OpenSessionModal } from './OpenSessionModal';
 import { ReceiptModal, type ReceiptData } from './ReceiptModal';
+import { groupReceiptItems } from './receiptShared';
+import { PromoPicker } from './PromoPicker';
 import { api, getErrorMessage, isNetworkError } from '@/services/api';
 import { useBarcodeCapture, useCashSessionWatch, useCatalogRefresh, useIsSplitLayout } from './posHooks';
 import { useQuery } from '@tanstack/react-query';
@@ -187,6 +189,11 @@ export function PosPage() {
         sellAsPack: i.sellAsPack || undefined,
         // Sin stock en el sistema pero sí en físico: el backend repone lo que falta.
         autoAdjust: i.autoAdjust || undefined,
+        // Promo con la que entró la línea; en promos armadas, el grupo y
+        // cuántas veces entra (el backend verifica que sea la promo exacta).
+        promotionId: i.promo?.id ?? i.promotionId,
+        promoGroup: i.promo?.key,
+        promoCount: i.promo?.count,
         quantity: i.quantity,
         unitPrice: i.unitPrice,
         discountAmount: i.discountAmount,
@@ -223,7 +230,7 @@ export function PosPage() {
         cashierName: `${sale.cashier?.firstName ?? ''} ${sale.cashier?.lastName ?? ''}`.trim() || user?.firstName || '',
         customerName: sale.customer ? `${sale.customer.firstName} ${sale.customer.lastName}` : null,
         documentType: documentType ?? 'TICKET',
-        items: items.map(i => ({ productName: i.name, quantity: i.quantity, unitPrice: i.unitPrice, subtotal: i.subtotal, unit: i.unit })),
+        items: groupReceiptItems(items, (i) => ({ ...i, unitPrice: i.unitPrice - i.discountAmount })),
         subtotal: Number(sale.subtotal ?? total),
         discountAmount: Number(sale.discountAmount ?? 0),
         taxAmount: Number(sale.taxAmount ?? 0),
@@ -256,7 +263,7 @@ export function PosPage() {
           cashierName: user?.firstName || '',
           customerName: null,
           documentType: documentType ?? 'TICKET',
-          items: items.map(i => ({ productName: i.name, quantity: i.quantity, unitPrice: i.unitPrice, subtotal: i.subtotal, unit: i.unit })),
+          items: groupReceiptItems(items, (i) => ({ ...i, unitPrice: i.unitPrice - i.discountAmount })),
           subtotal,
           discountAmount: manualDiscountAmount,
           taxAmount: 0,
@@ -355,6 +362,8 @@ export function PosPage() {
       {receipt && (
         <ReceiptModal data={receipt} onClose={() => setReceipt(null)} autoPrint closeLabel="Nueva venta" />
       )}
+      {/* Selector de promos a elegir (sabores de un paquete) */}
+      <PromoPicker />
 
       {/* Modal apertura de caja */}
       {showOpenSession && (

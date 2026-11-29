@@ -253,7 +253,10 @@ export function ReceiptModal({ data, onClose, autoPrint = false, closeLabel = 'C
                     <tr key={i} style={{ borderBottom: '1px solid #000' }}>
                       <td style={{ padding: '3px 1px 3px 0', verticalAlign: 'top', fontWeight: 700 }}>{formatQty(item.quantity)}</td>
                       <td style={{ padding: '3px 1px 3px 0', verticalAlign: 'top', fontWeight: 700 }}>{unit}</td>
-                      <td style={{ padding: '3px 1px 3px 0', verticalAlign: 'top', wordBreak: 'break-word', fontWeight: 700 }}>{displayName}</td>
+                      <td style={{ padding: '3px 1px 3px 0', verticalAlign: 'top', wordBreak: 'break-word', fontWeight: 700 }}>
+                        {displayName}
+                        {item.detail && <div style={{ fontWeight: 400, fontSize: '0.9em' }}>({item.detail})</div>}
+                      </td>
                       <td style={{ padding: '3px 1px 3px 0', verticalAlign: 'top', textAlign: 'right', fontWeight: 700 }}>{item.unitPrice.toFixed(2)}</td>
                       <td style={{ padding: '3px 0 3px 0', verticalAlign: 'top', textAlign: 'right', fontWeight: 700 }}>{item.subtotal.toFixed(2)}</td>
                     </tr>

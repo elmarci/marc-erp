@@ -194,6 +194,7 @@ export async function buildTicketEscpos(data: ReceiptData, s: TicketSettings, pa
     const unit = normalizeUnit(item.unit ?? legacyUnit ?? 'und');
     b.wrapped(displayName);
     b.pair(`  ${formatQty(item.quantity)} ${unit} x ${item.unitPrice.toFixed(2)}`, item.subtotal.toFixed(2));
+    if (item.detail) b.wrapped(`  (${item.detail})`);
   }
   b.rule();
 

@@ -11,6 +11,41 @@ export interface ReceiptItem {
   // "kg"/"g"/"l"/"ml"/"und" — ausente sólo en ventas de antes de este campo
   // (ver sales.service.ts/store.service.ts, que lo derivan del producto).
   unit?: string;
+  // Promo armada: lo que incluye, en letra chica debajo ("4 Pan + 1 Leche").
+  detail?: string;
+}
+
+/**
+ * Líneas del ticket con cada promo armada en UNA línea ("Combo 1  x2  20.00")
+ * y lo que lleva debajo, en vez de producto por producto con descuentos.
+ * Sirve para el carrito del POS y para reimprimir una venta guardada.
+ */
+export function groupReceiptItems<T>(items: T[], get: (i: T) => {
+  name: string; quantity: number; unitPrice: number; subtotal: number; unit?: string;
+  promo?: { key: string; name: string; count: number; detail?: string } | null;
+}): ReceiptItem[] {
+  const out: ReceiptItem[] = [];
+  const groups = new Map<string, { item: ReceiptItem; parts: Map<string, number> }>();
+  for (const raw of items) {
+    const i = get(raw);
+    if (!i.promo) {
+      out.push({ productName: i.name, quantity: i.quantity, unitPrice: i.unitPrice, subtotal: i.subtotal, unit: i.unit });
+      continue;
+    }
+    let g = groups.get(i.promo.key);
+    if (!g) {
+      g = { item: { productName: i.promo.name, quantity: i.promo.count, unitPrice: 0, subtotal: 0, unit: 'und', detail: i.promo.detail }, parts: new Map() };
+      groups.set(i.promo.key, g);
+      out.push(g.item);
+    }
+    g.item.subtotal = Math.round((g.item.subtotal + i.subtotal) * 100) / 100;
+    g.item.unitPrice = Math.round((g.item.subtotal / Math.max(1, g.item.quantity)) * 100) / 100;
+    g.parts.set(i.name, (g.parts.get(i.name) ?? 0) + i.quantity);
+  }
+  for (const g of groups.values()) {
+    g.item.detail ??= [...g.parts].map(([n, q]) => `${q > 1 ? `${q} ` : ''}${n}`).join(' + ');
+  }
+  return out;
 }
 
 export interface ReceiptPayment {
