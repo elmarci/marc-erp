@@ -218,7 +218,7 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
                   const until = fmtDate(e.offer.endDate);
                   const units = e.offer.getQuantity ?? 3;
                   return (
-                    <li key={e.key} className={cn('flex items-center gap-3 px-4 py-3', e.noStock && 'opacity-50')}>
+                    <li key={e.key} className="flex items-center gap-3 px-4 py-3">
                       {e.kind === 'combo'
                         ? <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-xs font-semibold text-primary">Combo</span>
                         : <ProductThumb name={e.name} imageUrl={e.product?.imageUrl} className="h-12 w-12" />}
@@ -233,10 +233,10 @@ export function OffersBrowser({ onClose }: { onClose: () => void }) {
                         <p className="mt-0.5 text-xs text-muted-foreground">
                           {e.inCart && <span className="mr-2 font-medium text-primary">En esta venta</span>}
                           {until && <span>Hasta {until}</span>}
-                          {e.noStock && <span className="ml-2 text-destructive">Sin stock suficiente</span>}
+                          {e.noStock && <span className="ml-2 text-warn-ink">Sin stock en el sistema · se ajusta al cobrar</span>}
                         </p>
                       </div>
-                      <button disabled={e.noStock}
+                      <button
                         aria-label={`Agregar ${e.name}`}
                         onClick={(ev) => { ev.currentTarget.blur(); if (e.kind !== 'discount') addPromo(e.offer); else if (e.product) addOfferProduct(e.offer, e.product); }}
                         className="flex h-10 min-w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 px-3 text-sm font-semibold text-primary active:scale-95 disabled:opacity-40">

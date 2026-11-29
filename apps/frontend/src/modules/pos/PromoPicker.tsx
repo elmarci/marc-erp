@@ -69,13 +69,13 @@ export function PromoPicker() {
         {offer.products.map(({ product }) => {
           const q = qty[product.id] ?? 0;
           const set = (n: number) => setQty((v) => ({ ...v, [product.id]: Math.max(0, n) }));
-          const full = chosen >= target || q >= product.currentStock;
+          const full = chosen >= target;
           return (
             <li key={product.id} className="flex items-center gap-3 px-4 py-2.5">
               <ProductThumb name={product.name} imageUrl={product.imageUrl} className="h-11 w-11" />
               <div className="min-w-0 flex-1">
                 <p className="line-clamp-2 text-sm font-medium leading-snug">{product.name}</p>
-                <p className="text-xs text-muted-foreground tabular-nums">{formatCurrency(Number(product.salePrice))} normal · stock {product.currentStock}</p>
+                <p className="text-xs text-muted-foreground tabular-nums">{formatCurrency(Number(product.salePrice))} normal · {product.currentStock > 0 ? `stock ${product.currentStock}` : 'sin stock en el sistema'}</p>
               </div>
               <div className="flex items-center rounded-full bg-muted/80">
                 <button onClick={() => set(q - 1)} disabled={q === 0} aria-label={`Quitar ${product.name}`}
