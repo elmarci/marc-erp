@@ -11,3 +11,8 @@ export function dealText(offer: Offer) {
   const pack = getPackInfo(offer)
   return pack ? `${pack.totalQty}${pack.unitWord === 'unidades' ? '' : ` ${pack.unitWord}`} por ${money(pack.totalPrice)}` : 'Precio especial'
 }
+
+/** Sección donde se muestra la oferta: la elegida en el ERP o la categoría de su primer producto. */
+export function offerSection(offer: Offer): string | null {
+  return offer.section?.trim() || offer.products[0]?.product.category?.name || null
+}

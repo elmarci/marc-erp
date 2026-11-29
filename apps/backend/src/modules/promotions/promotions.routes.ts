@@ -30,6 +30,8 @@ const promoSchema = z.object({
   storeVideo: z.string().url().optional().or(z.literal('')),
   storeFullDesign: z.boolean().default(false),
   priority: z.coerce.number().default(0),
+  // Sección en la tienda y el POS ("Combos", "Bebidas"…). Vacío = sin sección.
+  section: z.string().trim().max(40).nullish().transform(v => (v ? v : null)),
   productIds: z.array(z.string().uuid()).optional(),
   // Subconjunto de productIds que entra por su paquete/caja y no por unidad.
   packProductIds: z.array(z.string().uuid()).optional(),

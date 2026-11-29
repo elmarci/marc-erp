@@ -62,6 +62,8 @@ export function OffersPage() {
               <thead><tr>
                 <th className={thCls}>Oferta</th>
                 <th className={cn(thCls, 'hidden md:table-cell')}>Tipo</th>
+                <th className={cn(thCls, 'hidden md:table-cell')}>Sección</th>
+                <th className={cn(thCls, 'text-right')} title="Mayor = más arriba en la tienda">Prioridad</th>
                 <th className={cn(thCls, 'text-right')}>Valor</th>
                 <th className={cn(thCls, 'hidden sm:table-cell')}>Vigencia</th>
                 <th className={cn(thCls, 'hidden lg:table-cell')}>Tienda</th>
@@ -81,6 +83,8 @@ export function OffersPage() {
                         </div>
                       </td>
                       <td className={cn(tdCls, 'hidden text-ink-muted md:table-cell')}>{TYPE_LABELS[offer.type] ?? offer.type}</td>
+                      <td className={cn(tdCls, 'hidden md:table-cell')}>{offer.section || <span className="text-ink-muted">{offer.products[0]?.product.name ? 'Automática' : '—'}</span>}</td>
+                      <td className={cn(tdCls, 'text-right tabular-nums')}>{offer.priority}</td>
                       <td className={cn(tdCls, 'text-right font-semibold tabular-nums')}>{offerValueText(offer)}</td>
                       <td className={cn(tdCls, 'hidden text-meta text-ink-muted sm:table-cell')}>
                         {offer.type === 'HAPPY_HOUR' && offer.startTime && (
@@ -114,7 +118,7 @@ export function OffersPage() {
                     </tr>
                     {viewPerf === offer.id && (
                       <tr>
-                        <td colSpan={7} className="border-b border-line bg-surface-2 px-4 py-4">
+                        <td colSpan={9} className="border-b border-line bg-surface-2 px-4 py-4">
                           <p className="mb-3 text-table font-medium text-ink">Rendimiento de «{offer.name}»</p>
                           <OfferPerformance offer={offer} />
                         </td>

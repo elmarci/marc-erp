@@ -9,6 +9,7 @@ export interface Offer {
   startDate: string; endDate: string | null; isActive: boolean; showInStore: boolean
   storeBadge: string | null; storeImage: string | null; storeVideo: string | null; storeFullDesign: boolean; priority: number
   _count?: { applications: number }
+  section?: string | null
   products: Array<{
     quantity?: number; asPack?: boolean
     product: {
@@ -69,3 +70,6 @@ export const TYPE_HELP: Record<string, string> = {
   BUNDLE_PRICE: 'El cliente elige como quiera entre los productos de la lista hasta completar las unidades (ej. 2 six pack de Mike\'s, sabores a gusto). Si la promo es sobre el paquete, cada unidad es un paquete.',
   BUY_X_GET_Y: 'El cliente elige entre los productos de la lista; paga las más caras y las demás van gratis.',
 }
+
+/** Secciones sugeridas para ordenar las ofertas en la tienda y el POS. */
+export const DEFAULT_SECTIONS = ['Combos', 'Packs ahorro', 'Bebidas', 'Cervezas y licores', 'Desayuno', 'Abarrotes', 'Snacks y dulces', 'Lácteos', 'Limpieza', 'Cuidado personal']

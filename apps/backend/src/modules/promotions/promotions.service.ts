@@ -14,6 +14,15 @@ const PRODUCT_SELECT = {
   category: { select: { name: true } },
 } as const;
 
+// Orden de las ofertas en todos lados: prioridad (mayor primero); si empata,
+// las que vencen antes; luego las más nuevas. Así el orden siempre es fijo.
+export const OFFER_ORDER = [
+  { priority: 'desc' as const },
+  { endDate: { sort: 'asc' as const, nulls: 'last' as const } },
+  { createdAt: 'desc' as const },
+  { id: 'asc' as const },
+];
+
 export class PromotionsService {
   // Hora feliz ya notificada en el minuto exacto en que arrancó — evita
   // reenviar el aviso si checkAndNotifyHappyHours corre más de una vez
@@ -33,7 +42,7 @@ export class PromotionsService {
           // Cuántas ventas usaron la promo (se registra desde 2026-11-29).
           _count: { select: { applications: true } },
         },
-        orderBy: [{ isActive: 'desc' }, { priority: 'desc' }, { createdAt: 'desc' }],
+        orderBy: [{ isActive: 'desc' }, ...OFFER_ORDER],
         skip: (filters.page - 1) * filters.limit,
         take: filters.limit,
       }),
@@ -90,7 +99,7 @@ export class PromotionsService {
     startTime?: string; endTime?: string; daysOfWeek?: number[];
     startDate: Date; endDate?: Date;
     isActive?: boolean; showInStore?: boolean;
-    storeBadge?: string; storeImage?: string; storeVideo?: string; storeFullDesign?: boolean; priority?: number;
+    storeBadge?: string; storeImage?: string; storeVideo?: string; storeFullDesign?: boolean; priority?: number; section?: string | null;
     productIds?: string[];
     packProductIds?: string[];
     comboItems?: ComboItemInput[];
@@ -132,7 +141,7 @@ export class PromotionsService {
     startTime?: string; endTime?: string; daysOfWeek?: number[];
     startDate?: Date; endDate?: Date;
     isActive?: boolean; showInStore?: boolean;
-    storeBadge?: string; storeImage?: string; storeVideo?: string; storeFullDesign?: boolean; priority?: number;
+    storeBadge?: string; storeImage?: string; storeVideo?: string; storeFullDesign?: boolean; priority?: number; section?: string | null;
     productIds?: string[];
     packProductIds?: string[];
     comboItems?: ComboItemInput[];
@@ -193,7 +202,7 @@ export class PromotionsService {
       include: {
         products: { include: { product: { select: { id: true, name: true, salePrice: true } } } },
       },
-      orderBy: { priority: 'desc' },
+      orderBy: OFFER_ORDER,
     });
 
     return promos.filter(p =>

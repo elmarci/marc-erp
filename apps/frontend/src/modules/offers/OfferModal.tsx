@@ -9,7 +9,7 @@ import { api, getErrorMessage } from '@/services/api'
 import { formatCurrency, todayLimaDateString, cn } from '@/lib/utils'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import {
-  DAY_LABELS, TYPE_HELP, TYPE_LABELS, hasPackCfg, presentationLabel, priceOf, toSel,
+  DAY_LABELS, DEFAULT_SECTIONS, TYPE_HELP, TYPE_LABELS, hasPackCfg, presentationLabel, priceOf, toSel,
   type Offer, type Product, type SelItem,
 } from './offerTypes'
 
@@ -71,6 +71,7 @@ export function OfferModal({ offer, onClose }: { offer?: Offer; onClose: () => v
     storeVideo: offer?.storeVideo ?? '',
     storeFullDesign: offer?.storeFullDesign ?? false,
     priority: String(offer?.priority ?? 0),
+    section: offer?.section ?? '',
     items: offer && offer.type !== 'COMBO'
       ? offer.products.map(p => toSel({ id: p.product.id, name: p.product.name, salePrice: Number(p.product.salePrice ?? 0), packSize: p.product.packSize, packPrice: p.product.packPrice, packLabel: p.product.packLabel }, !!p.asPack))
       : ([] as SelItem[]),
@@ -110,6 +111,15 @@ export function OfferModal({ offer, onClose }: { offer?: Offer; onClose: () => v
     onError: (err) => toast.error(getErrorMessage(err)),
   })
 
+  // Secciones ya usadas en otras ofertas, para elegir la misma escrita igual.
+  const { data: usedSections = [] } = useQuery({
+    queryKey: ['offer-sections'],
+    queryFn: async () => (await api.get<{ data: Offer[] }>('/promotions?limit=100')).data.data
+      .map(o => o.section?.trim()).filter((x): x is string => !!x),
+    staleTime: 60000,
+  })
+  const sectionOptions = [...new Set([...usedSections, ...DEFAULT_SECTIONS])]
+
   const { data: products } = useQuery({
     queryKey: ['products-offer-search', debouncedProductSearch],
     queryFn: async () => (await api.get<{ data: Product[] }>(`/products?q=${debouncedProductSearch}&limit=10`)).data.data,
@@ -128,6 +138,7 @@ export function OfferModal({ offer, onClose }: { offer?: Offer; onClose: () => v
         ...form,
         value: form.type === 'BUY_X_GET_Y' ? 0 : Number(form.value),
         priority: Number(form.priority),
+        section: form.section.trim() || null,
         endDate: form.endDate || undefined,
       }
       if (isPack) {
@@ -271,7 +282,12 @@ export function OfferModal({ offer, onClose }: { offer?: Offer; onClose: () => v
           <Field label="Fecha inicio" required><input type="date" className={fieldCls} value={form.startDate} onChange={set('startDate')} /></Field>
           <Field label="Fecha fin (opcional)"><input type="date" className={fieldCls} value={form.endDate} onChange={set('endDate')} /></Field>
           <Field label="Badge en tienda"><input className={fieldCls} value={form.storeBadge} onChange={set('storeBadge')} placeholder="OFERTA, 2×1, HOY SOLO..." /></Field>
+          <Field label="Sección en tienda y POS">
+            <input className={fieldCls} value={form.section} onChange={set('section')} list="offer-sections" maxLength={40} placeholder="Combos, Bebidas, Desayuno…" />
+            <datalist id="offer-sections">{sectionOptions.map(o => <option key={o} value={o} />)}</datalist>
+          </Field>
           <Field label="Prioridad (mayor = arriba)"><input type="number" className={numCls} value={form.priority} onChange={set('priority')} /></Field>
+          <p className="col-span-2 -mt-1 text-meta text-ink-muted">Cada oferta sale en una sola sección. Si la dejas vacía, se usa la categoría de su primer producto. Con la misma prioridad, salen primero las que vencen antes.</p>
           <Field label="Descripción" className="col-span-2"><input className={fieldCls} value={form.description} onChange={set('description')} placeholder="Descripción visible en la tienda…" /></Field>
         </div>
 

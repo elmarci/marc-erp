@@ -62,6 +62,8 @@ export interface Offer {
   buyQuantity: number | null   // para BUY_X_GET_Y
   getQuantity: number | null   // para BUY_X_GET_Y
   storeBadge: string | null
+  // Sección en la tienda (Combos, Bebidas…); null = categoría del primer producto.
+  section?: string | null
   storeImage: string | null
   storeVideo: string | null
   storeFullDesign: boolean
