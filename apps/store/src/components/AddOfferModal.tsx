@@ -6,76 +6,104 @@ import type { Offer } from '../api'
 import { useCartStore } from '../cartStore'
 import { useBackClose } from '../lib/useBackClose'
 import { thumb } from '../lib/thumb'
+import { allocate, isGroupPromo, promoCount, promoTotal, unitsPerPromo, type PromoDef } from '../lib/promoMath'
 
-type PackInfo = { totalQty: number; totalPrice: number; hint: string }
+type PackInfo = { totalQty: number; totalPrice: number; hint: string; fixed: boolean; unitWord: string }
 
-// "Paquete" = oferta de cantidad fija a un precio total (BUNDLE_PRICE:
-// "3 x S/15" del mismo producto o de variantes intercambiables, ej. sabores
-// de Mike's; BUY_X_GET_Y: "paga 2 lleva 3"; COMBO: "N productos por S/X" —
-// en la tienda se trata igual que BUNDLE_PRICE, cualquier mezcla de las
-// variantes listadas cuenta para el total de unidades, sin exigir 1 de cada
-// una en específico). En todos, el precio total es fijo sin importar CUÁLES
-// productos elija el cliente para completarlo — antes cada fila de producto
-// se agregaba por separado al precio TOTAL del paquete completo, así que
-// elegir varios sabores cobraba el paquete una vez por cada uno en vez de
-// una sola vez. Acá se reparte el precio total entre las unidades elegidas.
-export function getPackInfo(offer: Offer): PackInfo | null {
-  if (offer.products.length === 0) return null
-  if (offer.type === 'BUNDLE_PRICE' || offer.type === 'COMBO') {
-    const totalQty = offer.type === 'COMBO'
-      ? offer.products.reduce((sum, p) => sum + (p.quantity || 1), 0)
-      : offer.getQuantity ?? offer.products.length
-    const totalPrice = Number(offer.value)
-    return { totalQty, totalPrice, hint: `Elige ${totalQty} unidades (de cualquier variante) por S/ ${totalPrice.toFixed(2)} en total` }
+// Precio normal de cada producto tal como entra en la promo: la unidad, o el
+// paquete/caja si la promo es sobre el paquete (ej. six pack de Mike's).
+export function promoUnit(entry: Offer['products'][number]) {
+  const p = entry.product
+  const pack = entry.asPack && p.packSize && p.packPrice != null
+    ? { size: p.packSize, price: Number(p.packPrice), label: p.packLabel || 'Paquete' } : null
+  return {
+    price: pack ? pack.price : Number(p.salePrice),
+    units: pack ? pack.size : 1,
+    name: pack ? `${p.name} (${pack.label} x${pack.size})` : p.name,
+    label: pack?.label ?? null,
   }
-  if (offer.type === 'BUY_X_GET_Y') {
-    const buy = offer.buyQuantity ?? 2
-    const get = offer.getQuantity ?? 3
-    const firstPrice = Number(offer.products[0].product.salePrice)
-    const totalPrice = Math.round(firstPrice * buy * 100) / 100
-    return { totalQty: get, totalPrice, hint: `Elige ${get} unidades — pagas ${buy}, llevas ${get}` }
-  }
-  return null
 }
 
-// Arma las líneas de carrito de un paquete repartiendo el precio total parejo
-// entre las unidades elegidas — la suma da siempre pack.totalPrice exacto,
-// sin importar la mezcla. Compartido entre el selector manual (AddOfferModal)
-// y el auto-agregado de paquetes de un solo producto (ver más abajo).
-function buildBundleEntries(offer: Offer, pack: PackInfo, quantities: Record<string, number>) {
-  const pricePerUnit = Math.round((pack.totalPrice / pack.totalQty) * 100) / 100
-  return offer.products
+const promoDef = (offer: Offer): PromoDef => ({
+  type: offer.type, value: Number(offer.value), buyQuantity: offer.buyQuantity, getQuantity: offer.getQuantity,
+  products: offer.products.map(e => ({ productId: e.product.id, quantity: e.quantity || 1 })),
+})
+
+// Tres clases de promo armada (ver lib/promoMath.ts):
+//   - COMBO = combo FIJO: cada producto con su cantidad, nada que elegir.
+//     Antes la tienda dejaba elegir "6 de cualquiera" y se llevaban 6 del
+//     más caro; ahora se agrega tal cual está armado.
+//   - BUNDLE_PRICE = paquete A ELEGIR: N unidades (o N six packs) por S/ X,
+//     mezclando entre los productos de la lista.
+//   - BUY_X_GET_Y = lleva N paga M, también a elegir.
+export function getPackInfo(offer: Offer): PackInfo | null {
+  if (offer.products.length === 0 || !isGroupPromo(offer.type)) return null
+  const def = promoDef(offer)
+  const totalQty = unitsPerPromo(def)
+  if (totalQty <= 0) return null
+  const label = offer.products.every(e => e.asPack) ? promoUnit(offer.products[0]).label : null
+  const unitWord = label ? label.toLowerCase() : 'unidades'
+  if (offer.type === 'COMBO') {
+    return { totalQty, totalPrice: Number(offer.value), fixed: true, unitWord, hint: `Incluye: ${comboDetail(offer)}` }
+  }
+  if (offer.type === 'BUNDLE_PRICE') {
+    return { totalQty, totalPrice: Number(offer.value), fixed: false, unitWord, hint: `Elige ${totalQty} ${unitWord} como quieras, por S/ ${Number(offer.value).toFixed(2)} en total` }
+  }
+  const buy = offer.buyQuantity ?? 2
+  const firstPrice = promoUnit(offer.products[0]).price
+  return { totalQty, totalPrice: Math.round(firstPrice * buy * 100) / 100, fixed: false, unitWord, hint: `Elige ${totalQty} ${unitWord}: pagas ${buy} y las demás van gratis (las de menor precio)` }
+}
+
+export function comboDetail(offer: Offer) {
+  return offer.products.map(e => `${(e.quantity || 1) > 1 ? `${e.quantity} ` : ''}${promoUnit(e).name}`).join(' + ')
+}
+
+// Arma las líneas de carrito de la promo repartiendo su precio total entre lo
+// elegido, al céntimo (promoMath.allocate): la suma da siempre el precio de
+// la promo. El precio que cuenta de verdad lo decide el servidor.
+function buildBundleEntries(offer: Offer, quantities: Record<string, number>) {
+  const picks = offer.products
     .filter(({ product }) => (quantities[product.id] ?? 0) > 0)
-    .map(({ product }) => ({
+    .map(e => ({ productId: e.product.id, qty: quantities[e.product.id], price: promoUnit(e).price, entry: e }))
+  const count = promoCount(promoDef(offer), picks)
+  if (count === null) return null
+  const total = promoTotal(promoDef(offer), picks, count)
+  const lines = allocate(total, picks)
+  // Una línea por producto (el carrito no repite ids): precio promedio.
+  const entries = picks.map(k => {
+    const sub = lines.filter(l => l.productId === k.productId).reduce((s, l) => s + l.unitPrice * l.qty, 0)
+    return {
       product: {
-        id: `bundle-${offer.id}-${product.id}`,
-        name: product.name,
-        salePrice: pricePerUnit,
+        id: `bundle-${offer.id}-${k.productId}`,
+        name: promoUnit(k.entry).name,
+        salePrice: sub / k.qty,
         currentStock: 99,
-        imageUrl: product.imageUrl,
+        imageUrl: k.entry.product.imageUrl,
         barcode: null,
         category: { id: '', name: '' },
         description: null,
       },
-      quantity: quantities[product.id],
-    }))
+      quantity: k.qty,
+    }
+  })
+  return { entries, total, count }
 }
 
-// Un paquete con un solo producto listado no tiene nada que elegir — es el
-// mismo producto en cantidad de paquete (ej. "Pack Aceite x2" con sólo
-// Aceite Vegetal 900ml). Pedirle al cliente que abra un selector y confirme
-// una elección que no existe es fricción sin sentido, así que estos se
-// agregan directo al carrito sin mostrar el modal.
+// Nada que elegir: un combo fijo, o un paquete de un solo producto (ej.
+// "Pack Aceite x2"). Se agregan directo al carrito, sin abrir el selector.
 export function canAutoAddPack(offer: Offer): boolean {
-  return offer.products.length === 1 && getPackInfo(offer) !== null
+  return getPackInfo(offer) !== null && (offer.type === 'COMBO' || offer.products.length === 1)
 }
 
 export function autoAddPack(offer: Offer, addBundle: ReturnType<typeof useCartStore.getState>['addBundle']): boolean {
   const pack = getPackInfo(offer)
-  if (!pack || offer.products.length !== 1) return false
-  const soleProductId = offer.products[0].product.id
-  const entries = buildBundleEntries(offer, pack, { [soleProductId]: pack.totalQty })
-  addBundle(entries, { label: offer.storeBadge ?? offer.name, totalPrice: pack.totalPrice, totalQty: pack.totalQty })
+  if (!pack || !canAutoAddPack(offer)) return false
+  const quantities = offer.type === 'COMBO'
+    ? Object.fromEntries(offer.products.map(e => [e.product.id, e.quantity || 1]))
+    : { [offer.products[0].product.id]: pack.totalQty }
+  const built = buildBundleEntries(offer, quantities)
+  if (!built) return false
+  addBundle(built.entries, { label: offer.storeBadge ?? offer.name, totalPrice: built.total, totalQty: pack.totalQty })
   return true
 }
 
@@ -92,7 +120,9 @@ export function AddOfferModal({ offer, onClose }: { offer: Offer; onClose: () =>
   // Si hay tantos productos como unidades pide el paquete (el caso más común:
   // 3 sabores para un "3 x S/15"), se arranca con 1 de cada uno — ya queda
   // listo para agregar de una, y el cliente igual puede ajustar antes.
+  // Un combo fijo ya viene armado: sus cantidades no se pueden cambiar.
   const [quantities, setQuantities] = useState<Record<string, number>>(() => {
+    if (pack?.fixed) return Object.fromEntries(offer.products.map(e => [e.product.id, e.quantity || 1]))
     const startAtOne = pack && offer.products.length === pack.totalQty
     return Object.fromEntries(offer.products.map(({ product }) => [product.id, startAtOne ? 1 : 0]))
   })
@@ -101,6 +131,8 @@ export function AddOfferModal({ offer, onClose }: { offer: Offer; onClose: () =>
   const setQty = (productId: string, qty: number) => setQuantities(prev => ({ ...prev, [productId]: Math.max(0, qty) }))
 
   const canConfirm = isDiscount ? totalSelected > 0 : Boolean(pack) && totalSelected === pack!.totalQty
+  // Total real de lo elegido (en "lleva 3 paga 2" depende de la mezcla).
+  const liveTotal = pack && totalSelected === pack.totalQty ? buildBundleEntries(offer, quantities)?.total ?? pack.totalPrice : pack?.totalPrice ?? 0
 
   const handleConfirm = () => {
     const chosen = offer.products.filter(({ product }) => (quantities[product.id] ?? 0) > 0)
@@ -118,15 +150,12 @@ export function AddOfferModal({ offer, onClose }: { offer: Offer; onClose: () =>
         }, quantities[product.id])
       })
     } else if (pack) {
-      // Se guardan agrupadas bajo `bundle` (addBundle, no addItem) para que
-      // el carrito las muestre como un solo paquete y NO se puedan
-      // incrementar sueltas ahí — si el precio por unidad quedara suelto, un
-      // +1 en el carrito compraría más al precio rebajado del paquete en vez
-      // del precio real del producto. addBundle siempre agrega un grupo
-      // nuevo (nunca reemplaza uno existente), así que pedir la misma promo
-      // dos veces suma dos paquetes en vez de bloquear o pisar el primero.
-      const entries = buildBundleEntries(offer, pack, quantities)
-      addBundle(entries, { label: offer.storeBadge ?? offer.name, totalPrice: pack.totalPrice, totalQty: pack.totalQty })
+      // Se guardan agrupadas bajo `bundle` (addBundle, no addItem): el
+      // carrito las muestra como una sola promo y no se pueden cambiar
+      // sueltas. Pedir la misma promo dos veces suma otro grupo.
+      const built = buildBundleEntries(offer, quantities)
+      if (!built) return
+      addBundle(built.entries, { label: offer.storeBadge ?? offer.name, totalPrice: built.total, totalQty: pack.totalQty })
     }
 
     toast.success(`${offer.name} agregado al carrito`, { action: { label: 'Ver carrito', onClick: openCart } })
@@ -156,7 +185,8 @@ export function AddOfferModal({ offer, onClose }: { offer: Offer; onClose: () =>
         )}
 
         <div className="flex-1 overflow-y-auto p-4 space-y-2">
-          {offer.products.map(({ product }) => {
+          {offer.products.map((entry) => {
+            const { product } = entry
             const qty = quantities[product.id] ?? 0
             const atPackLimit = Boolean(pack) && totalSelected >= pack!.totalQty
             return (
@@ -169,9 +199,12 @@ export function AddOfferModal({ offer, onClose }: { offer: Offer; onClose: () =>
                   </div>
                 )}
                 <div className="flex-1 min-w-0">
-                  <p className="font-semibold text-sm text-paper-ink line-clamp-2 leading-tight">{product.name}</p>
+                  <p className="font-semibold text-sm text-paper-ink line-clamp-2 leading-tight">{pack ? promoUnit(entry).name : product.name}</p>
                   {!pack && <p className="text-xs text-paper-ink-ghost mt-0.5">S/ {Number(product.salePrice).toFixed(2)}</p>}
                 </div>
+                {pack?.fixed ? (
+                  <span className="shrink-0 rounded-full bg-white border border-paper-line px-2.5 py-1 text-sm font-bold text-paper-ink tabular-nums">x{qty}</span>
+                ) : (
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button onClick={() => setQty(product.id, qty - 1)} disabled={qty === 0}
                     className="h-7 w-7 bg-white hover:bg-paper-line disabled:opacity-30 border border-paper-line rounded-full flex items-center justify-center transition-colors">
@@ -183,6 +216,7 @@ export function AddOfferModal({ offer, onClose }: { offer: Offer; onClose: () =>
                     <Plus className="h-3 w-3" />
                   </button>
                 </div>
+                )}
               </div>
             )
           })}
@@ -191,8 +225,8 @@ export function AddOfferModal({ offer, onClose }: { offer: Offer; onClose: () =>
         <div className="p-4 border-t border-paper-line shrink-0 space-y-3">
           {pack ? (
             <p className={`text-center text-sm font-bold ${totalSelected === pack.totalQty ? 'text-brand-green-700' : 'text-paper-ink-soft'}`}>
-              {totalSelected} / {pack.totalQty} unidades elegidas
-              {totalSelected === pack.totalQty && ` · S/ ${pack.totalPrice.toFixed(2)} en total`}
+              {pack.fixed ? 'Combo armado' : `${totalSelected} / ${pack.totalQty} ${pack.unitWord} elegidas`}
+              {totalSelected === pack.totalQty && ` · S/ ${liveTotal.toFixed(2)} en total`}
             </p>
           ) : (
             <p className="text-center text-sm text-paper-ink-soft">{totalSelected} unidad{totalSelected === 1 ? '' : 'es'} elegida{totalSelected === 1 ? '' : 's'}</p>

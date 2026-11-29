@@ -11,6 +11,7 @@ import { useProductCacheStore } from '@/stores/productCacheStore';
 import { ProductThumb } from './ProductThumb';
 import { OfferSuggestions } from './OfferSuggestions';
 import { OffersBrowser } from './OffersBrowser';
+import { setFixedPromoCount, useLiveOffers } from './autoOffers';
 import { CouponBanner, LoyaltyPointsBanner } from './CartBanners';
 import { CustomerSearchModal, DebtorLabelModal, MiscItemSheet } from './CartModals';
 
@@ -26,8 +27,9 @@ export function PosCart({ onCheckout, className, onBack }: PosCartProps) {
     items, subtotal, discountAmount, total,
     updateQuantity, removeItem, clearCart, customerId, customerName, setCustomer,
     globalDiscountPercent, globalDiscountAmount, setGlobalDiscount,
-    setBottleDepositChoice,
+    setBottleDepositChoice, setPromoGroup,
   } = usePosStore();
+  const { data: offers = [] } = useLiveOffers();
 
   const discountRef = useRef<HTMLInputElement>(null);
   const confirm = useConfirm();
@@ -145,7 +147,53 @@ export function PosCart({ onCheckout, className, onBack }: PosCartProps) {
           </div>
         ) : (
           <ul className="divide-y divide-border/60">
-            {items.map((item) => {
+            {items.map((item, idx) => {
+              if (item.promo) {
+                // Una promo armada = UNA línea: nombre, lo que incluye y su precio.
+                const promo = item.promo;
+                if (items.findIndex((i) => i.promo?.key === promo.key) !== idx) return null;
+                const lines = items.filter((i) => i.promo?.key === promo.key);
+                const groupTotal = lines.reduce((s, i) => s + i.subtotal, 0);
+                const normal = lines.reduce((s, i) => s + i.originalPrice * i.quantity, 0);
+                return (
+                  <li key={promo.key} className="cart-item-enter px-4 py-3 lg:px-3 lg:py-2.5">
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary lg:h-9 lg:w-9">
+                        <Tag className="h-5 w-5 lg:h-4 lg:w-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="line-clamp-2 text-sm font-semibold leading-snug">{promo.name}</p>
+                        <p className="mt-0.5 line-clamp-3 text-xs text-muted-foreground">{promo.detail}</p>
+                      </div>
+                      <button onClick={() => setPromoGroup(promo.key, [])} aria-label={`Quitar ${promo.name}`}
+                        className="-mr-2 -mt-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted-foreground/70 hover:bg-destructive/10 hover:text-destructive lg:h-7 lg:w-7">
+                        <Trash2 className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                      </button>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between pl-14 lg:pl-12">
+                      {promo.kind === 'fixed' ? (
+                        <div className="flex items-center rounded-full bg-muted/80">
+                          <button onClick={() => setFixedPromoCount(promo.key, promo.count - 1, offers)} aria-label="Una promo menos"
+                            className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-background active:scale-90 lg:h-7 lg:w-7">
+                            <Minus className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                          </button>
+                          <span className="w-9 text-center text-sm font-semibold tabular-nums">{promo.count}</span>
+                          <button onClick={() => setFixedPromoCount(promo.key, promo.count + 1, offers)} aria-label="Una promo más"
+                            className="flex h-9 w-9 items-center justify-center rounded-full text-primary hover:bg-background active:scale-90 lg:h-7 lg:w-7">
+                            <Plus className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-sm text-muted-foreground tabular-nums">{promo.count > 1 ? `${promo.count} promos` : '1 promo'}</span>
+                      )}
+                      <p className="flex items-baseline gap-2 text-sm font-semibold tabular-nums">
+                        {normal - groupTotal > 0.004 && <span className="text-xs font-normal text-muted-foreground line-through">{formatCurrency(normal)}</span>}
+                        {formatCurrency(groupTotal)}
+                      </p>
+                    </div>
+                  </li>
+                );
+              }
               const imageUrl = productImages[item.productId.split('#')[0]]?.imageUrl;
               const step = item.packSize ?? 1;
               return (

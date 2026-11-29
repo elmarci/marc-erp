@@ -77,6 +77,7 @@ export function OffersPage() {
                         <div className="flex flex-wrap items-center gap-1.5 text-meta text-ink-muted">
                           {offer.storeBadge && <span className="rounded-[3px] bg-ink/[0.06] px-1 font-medium text-ink">{offer.storeBadge}</span>}
                           <span className="md:hidden">{TYPE_LABELS[offer.type] ?? offer.type}</span>
+                          {offer._count && <span className="tabular-nums">{offer._count.applications === 1 ? 'Usada 1 vez' : `Usada ${offer._count.applications} veces`}</span>}
                         </div>
                       </td>
                       <td className={cn(tdCls, 'hidden text-ink-muted md:table-cell')}>{TYPE_LABELS[offer.type] ?? offer.type}</td>

@@ -9,7 +9,7 @@ import { api, getErrorMessage } from '@/services/api'
 import { formatCurrency, todayLimaDateString, cn } from '@/lib/utils'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import {
-  DAY_LABELS, TYPE_LABELS, hasPackCfg, presentationLabel, priceOf, toSel,
+  DAY_LABELS, TYPE_HELP, TYPE_LABELS, hasPackCfg, presentationLabel, priceOf, toSel,
   type Offer, type Product, type SelItem,
 } from './offerTypes'
 
@@ -226,6 +226,7 @@ export function OfferModal({ offer, onClose }: { offer?: Offer; onClose: () => v
               {Object.entries(TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
           </Field>
+          {TYPE_HELP[form.type] && <p className="col-span-2 -mt-1 text-meta text-ink-muted">{TYPE_HELP[form.type]}</p>}
           {!isPack && !isHappyHour && !isCombo && (
             <Field label={`Valor ${form.type === 'PERCENTAGE_DISCOUNT' ? '(%)' : '(S/)'}`}><input type="number" min={0} className={numCls} value={form.value} onChange={set('value')} placeholder="20" /></Field>
           )}
@@ -234,7 +235,7 @@ export function OfferModal({ offer, onClose }: { offer?: Offer; onClose: () => v
           )}
           {form.type === 'BUNDLE_PRICE' && (<>
             <Field label="Precio del paquete (S/)"><input type="number" min={0} step={0.1} className={numCls} value={form.value} onChange={set('value')} placeholder="9.00" /></Field>
-            <Field label="Unidades por paquete"><input type="number" min={1} className={numCls} value={form.getQuantity} onChange={set('getQuantity')} placeholder="2" /></Field>
+            <Field label="Unidades a elegir"><input type="number" min={1} className={numCls} value={form.getQuantity} onChange={set('getQuantity')} placeholder="2" /></Field>
           </>)}
           {form.type === 'BUY_X_GET_Y' && (<>
             <Field label="Paga (unidades)"><input type="number" min={1} className={numCls} value={form.buyQuantity} onChange={set('buyQuantity')} placeholder="2" /></Field>

@@ -39,6 +39,11 @@ const saleItemSchema = z.object({
   // físico (compra sin registrar): el stock que falte se repone con un ajuste
   // automático dentro de la misma venta y queda en 0. Ver sales.service.ts.
   autoAdjust: z.boolean().optional(),
+  // Promo con la que entró la línea; promoGroup/promoCount solo en promos
+  // armadas (ver salesService.validatePromoGroups).
+  promotionId: z.string().uuid().optional(),
+  promoGroup: z.string().min(1).max(64).optional(),
+  promoCount: z.coerce.number().int().positive().optional(),
 });
 
 const bottleDepositItemSchema = z.object({

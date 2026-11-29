@@ -1550,9 +1550,18 @@ model SaleItem {
   // ventas normales, packSize cuando se vendió un paquete/caja. quantity y
   // unitPrice quedan en "paquetes" para que ticket y totales sean naturales.
   unitsPerSale    Int      @default(1) @map("units_per_sale")
+  // Línea que forma parte de una promo armada (combo fijo, paquete a elegir,
+  // lleva X paga Y): todas las líneas con el mismo promoGroup son UNA promo
+  // en el carrito y en el ticket ("Combo 1 x2 = S/ 20.00"). promoCount =
+  // cuántas veces entra la promo en ese grupo. En descuentos simples (% o
+  // S/) solo va promotionId, sin grupo.
+  promotionId     String?  @map("promotion_id")
+  promoGroup      String?  @map("promo_group") @db.VarChar(64)
+  promoCount      Int?     @map("promo_count")
 
   sale        Sale             @relation(fields: [saleId], references: [id])
   product     Product          @relation(fields: [productId], references: [id])
+  promotion   Promotion?       @relation(fields: [promotionId], references: [id])
   returnItems SaleReturnItem[]
 
   @@index([saleId])
@@ -1697,6 +1706,7 @@ model Promotion {
   products     PromotionProduct[]
   categories   PromotionCategory[]
   applications PromotionApplication[]
+  saleItems    SaleItem[]
 
   @@index([isActive])
   @@index([startDate, endDate])
@@ -2113,6 +2123,10 @@ model StoreOrderItem {
   // Opciones elegidas por el cliente para despacho, ya en texto
   // ("Presa: Pierna · Temperatura: Helada"). Ver store/storeOptions.ts.
   options      String?
+  // Igual que SaleItem: línea de una promo armada (ver SaleItem.promoGroup).
+  promotionId  String? @map("promotion_id")
+  promoGroup   String? @map("promo_group") @db.VarChar(64)
+  promoCount   Int?    @map("promo_count")
 
   order StoreOrder @relation(fields: [orderId], references: [id])
 

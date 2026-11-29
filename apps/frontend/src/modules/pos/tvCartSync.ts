@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { api } from '@/services/api';
 import { usePosStore } from '@/stores/posStore';
 import { useTvLiveStore } from '@/stores/tvLiveStore';
+import { groupReceiptItems } from './receiptShared';
 
 // Pantalla del cliente: mientras está activada, cada cambio del carrito se
 // manda a la TV de la tienda (con un pequeño retraso para no mandar una
@@ -16,12 +17,13 @@ let holdUntil = 0;
 function buildPayload() {
   const { items, total, customerName } = usePosStore.getState();
   return {
-    items: items.map((i) => ({
-      name: i.name,
+    // Cada promo armada va en una sola línea, igual que en el ticket.
+    items: groupReceiptItems(items, (i) => ({ ...i, unitPrice: Math.max(0, i.unitPrice - i.discountAmount) })).map((i) => ({
+      name: i.detail ? `${i.productName} (${i.detail})` : i.productName,
       quantity: i.quantity,
       unit: i.unit ?? null,
       // Precio ya con el descuento de la línea: es lo que realmente se cobra.
-      unitPrice: Math.max(0, i.unitPrice - i.discountAmount),
+      unitPrice: i.unitPrice,
       subtotal: i.subtotal,
     })),
     total,

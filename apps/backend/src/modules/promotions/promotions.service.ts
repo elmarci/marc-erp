@@ -30,6 +30,8 @@ export class PromotionsService {
         where,
         include: {
           products: { include: { product: { select: PRODUCT_SELECT } } },
+          // Cuántas ventas usaron la promo (se registra desde 2026-11-29).
+          _count: { select: { applications: true } },
         },
         orderBy: [{ isActive: 'desc' }, { priority: 'desc' }, { createdAt: 'desc' }],
         skip: (filters.page - 1) * filters.limit,

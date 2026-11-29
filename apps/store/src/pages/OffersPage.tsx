@@ -6,7 +6,7 @@ import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { storeApi, type Offer } from '../api'
 import { useCartStore } from '../cartStore'
-import { AddOfferModal, autoAddPack, canAutoAddPack, getPackInfo } from '../components/AddOfferModal'
+import { AddOfferModal, autoAddPack, canAutoAddPack, comboDetail, getPackInfo, promoUnit } from '../components/AddOfferModal'
 import { flyToCart } from '../lib/flyToCart'
 import { money } from '../lib/storeInfo'
 import { dealText } from '../lib/offers'
@@ -64,7 +64,7 @@ function OfferCard({ offer, onChoose }: { offer: Offer; onChoose: () => void }) 
     if (canAutoAddPack(offer)) {
       autoAddPack(offer, addBundle)
       flyToCart()
-      toast.success('Paquete agregado')
+      toast.success(pack?.fixed ? 'Combo agregado' : 'Paquete agregado')
       return
     }
     onChoose()
@@ -123,13 +123,13 @@ function OfferCard({ offer, onChoose }: { offer: Offer; onChoose: () => void }) 
         <>
           {offer.products.length > 1 && (
             <p className="text-sm text-paper-ink-soft leading-snug">
-              <span className="font-semibold text-paper-ink">Incluye:</span>{' '}
-              {offer.products.map(p => p.product.name).join(', ')}.
+              <span className="font-semibold text-paper-ink">{pack?.fixed ? 'Incluye:' : 'Elige entre:'}</span>{' '}
+              {pack?.fixed ? comboDetail(offer) : offer.products.map(p => promoUnit(p).name).join(', ')}.
             </p>
           )}
           <button onClick={addPack}
             className="w-full h-10 rounded-full bg-brand-green-600 active:bg-brand-green-700 text-white font-bold text-sm flex items-center justify-center gap-1.5">
-            {canAutoAddPack(offer) ? 'Agregar paquete' : 'Elegir y agregar'}
+            {pack?.fixed ? 'Agregar combo' : canAutoAddPack(offer) ? 'Agregar paquete' : 'Elegir y agregar'}
             {pack && <span className="font-extrabold tabular-nums">· {money(pack.totalPrice)}</span>}
           </button>
         </>
