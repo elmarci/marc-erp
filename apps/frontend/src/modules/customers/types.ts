@@ -38,7 +38,8 @@ export const DEBT_METHOD_LABELS: Record<string, string> = {
 export const PAYMENT_METHODS_OPTS = [
   { value: 'CASH', label: 'Efectivo' }, { value: 'YAPE', label: 'Yape' },
   { value: 'PLIN', label: 'Plin' }, { value: 'TRANSFER', label: 'Transferencia' },
-  { value: 'DEBIT_CARD', label: 'Tarjeta débito' }, { value: 'CREDIT_CARD', label: 'Tarjeta crédito' },
+  // Débito y crédito van juntos (misma comisión, mismo POS Izipay).
+  { value: 'DEBIT_CARD', label: 'Tarjeta' },
   { value: 'OTHER', label: 'Otro' },
 ];
 

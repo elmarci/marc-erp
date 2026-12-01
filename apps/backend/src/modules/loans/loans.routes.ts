@@ -9,7 +9,7 @@ const router = Router();
 router.use(authenticate);
 router.use(authorizeMinRole('SUPERVISOR'));
 
-const accountSchema = z.enum(['CASH', 'YAPE', 'PLIN']);
+const accountSchema = z.enum(['CASH', 'YAPE', 'PLIN', 'CARD']);
 
 router.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {

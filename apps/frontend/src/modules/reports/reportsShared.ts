@@ -62,7 +62,7 @@ export function getDateRange(days: number) {
 }
 
 export const PAYMENT_LABELS: Record<string, string> = {
-  CASH: 'Efectivo', DEBIT_CARD: 'Tarjeta débito', CREDIT_CARD: 'Tarjeta crédito',
+  CASH: 'Efectivo', DEBIT_CARD: 'Tarjeta', CREDIT_CARD: 'Tarjeta',
   TRANSFER: 'Transferencia', YAPE: 'Yape', PLIN: 'Plin', CREDIT: 'Crédito', OTHER: 'Otro',
 };
 

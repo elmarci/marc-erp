@@ -14,7 +14,7 @@ import { authorizeMinRole } from '../../middleware/auth';
 import { BusinessError, NotFoundError } from '../../utils/errors';
 import { getSettingValues } from '../../utils/settings';
 import { cardCommission, isCardMethod } from '../../utils/commission';
-import { treasuryService, methodToAccount } from '../treasury/treasury.service';
+import { treasuryService, methodToAccount, CARD_COMMISSION_VOID_REF } from '../treasury/treasury.service';
 import { emitEvent } from '../../config/socket';
 
 const router = Router();
@@ -298,6 +298,12 @@ router.post('/:id/payments', async (req: Request, res: Response, next: NextFunct
               referenceType: 'DEBT_PAYMENT', referenceId: groupId,
             },
           });
+        } else if (isCardMethod(p.method)) {
+          // POS / Tarjeta: entra lo cobrado y sale aparte la comisión de Izipay.
+          await treasuryService.recordCardChargeInTx(tx, {
+            gross: money, commission, userId: req.user!.sub, referenceType: 'DEBT_PAYMENT', referenceId: groupId,
+            description: `${description}${p.reference ? ` · Op. ${p.reference}` : ''}`,
+          });
         } else {
           await treasuryService.recordMovementInTx(
             tx, 'DEPOSIT', money, `${description}${p.reference ? ` · Op. ${p.reference}` : ''}`, req.user!.sub,
@@ -386,6 +392,21 @@ router.post('/:id/debt-payments/:groupId/void', authorizeMinRole('SUPERVISOR'), 
               referenceType: 'DEBT_PAYMENT_VOID', referenceId: groupId,
             },
           });
+        } else if (isCardMethod(method)) {
+          // Tarjeta: se revierte en la cuenta donde entró. Si ya estaba en
+          // POS / Tarjeta, también vuelve la comisión que se había descontado.
+          const inCard = await tx.treasuryMovement.findFirst({
+            where: { account: 'CARD', type: 'DEPOSIT', referenceType: 'DEBT_PAYMENT', referenceId: groupId }, select: { id: true },
+          });
+          await treasuryService.recordMovementInTx(
+            tx, 'WITHDRAWAL', m.amount, `${description} · ${reason}`, req.user!.sub, 'DEBT_PAYMENT_VOID', groupId, inCard ? 'CARD' : 'CASH',
+          );
+          const commission = r2(rows.filter((r) => r.method === method).reduce((n, r) => n + Number(r.commissionAmount), 0));
+          if (inCard && commission > 0) {
+            await treasuryService.recordMovementInTx(
+              tx, 'DEPOSIT', commission, `Comisión Izipay revertida — ${description}`, req.user!.sub, CARD_COMMISSION_VOID_REF, groupId, 'CARD',
+            );
+          }
         } else {
           await treasuryService.recordMovementInTx(
             tx, 'WITHDRAWAL', m.amount, `${description} · ${reason}`, req.user!.sub, 'DEBT_PAYMENT_VOID', groupId, methodToAccount(method),

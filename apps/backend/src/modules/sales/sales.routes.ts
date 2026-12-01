@@ -15,7 +15,7 @@ const STATUS_LABELS: Record<string, string> = {
   COMPLETED: 'Completada', CANCELLED: 'Anulada', RETURNED: 'Devuelta', PARTIALLY_RETURNED: 'Devuelta parcial',
 };
 const PAYMENT_LABELS: Record<string, string> = {
-  CASH: 'Efectivo', DEBIT_CARD: 'T. Débito', CREDIT_CARD: 'T. Crédito',
+  CASH: 'Efectivo', DEBIT_CARD: 'Tarjeta', CREDIT_CARD: 'Tarjeta',
   TRANSFER: 'Transferencia', CREDIT: 'Crédito', YAPE: 'Yape', PLIN: 'Plin', OTHER: 'Otro',
 };
 

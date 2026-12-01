@@ -1,4 +1,4 @@
-// Caja General: el total, cada cuenta (efectivo, Yape, Plin) con su último
+// Caja General: el total, cada cuenta (efectivo, Yape, Plin, POS) con su último
 // arqueo, y los movimientos con filtro por cuenta o traspasos.
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -7,8 +7,9 @@ import { EmptyState, Panel, Segmented, fieldCls, surfaceCls, tableCls, tdCls, th
 import { api } from '@/services/api';
 import { cn, formatCurrency, formatDateTime } from '@/lib/utils';
 import { Money } from './parts';
+import { CardPanel } from './CardPanel';
 import {
-  TREASURY_ACCOUNT_LABELS, balanceOf, isZero,
+  TREASURY_ACCOUNT_LABELS, balanceOf, isCommissionRef, isZero,
   type TransferRow, type TreasuryAccount, type TreasuryBalances, type TreasuryMovementRow, type TreasuryReconciliationRow,
 } from './types';
 
@@ -49,9 +50,12 @@ export function TreasuryTab({ onCount }: { onCount: (acc: TreasuryAccount) => vo
   const [q, setQ] = useState('');
   const { data: balances } = useTreasuryBalance();
   const { data: reconciliations } = useTreasuryReconciliations();
+  // Cada cuenta pide sus propios 50 últimos (si no, los cobros con tarjeta y
+  // sus comisiones taparían al resto en "Todas").
+  const accountParam = view === 'ALL' || view === 'TRANSFERS' ? '' : `&account=${view}`;
   const { data: movements, isLoading } = useQuery({
-    queryKey: ['treasury-movements'],
-    queryFn: async () => (await api.get<{ data: TreasuryMovementRow[] }>('/treasury/movements?limit=50')).data.data,
+    queryKey: ['treasury-movements', accountParam],
+    queryFn: async () => (await api.get<{ data: TreasuryMovementRow[] }>(`/treasury/movements?limit=50${accountParam}`)).data.data,
     enabled: view !== 'TRANSFERS',
   });
   const { data: transfers } = useQuery({
@@ -73,13 +77,13 @@ export function TreasuryTab({ onCount }: { onCount: (acc: TreasuryAccount) => vo
   return (
     <div className="flex flex-col gap-5">
       {/* Cada cuenta se cuadra por separado: nunca se mezclan aunque sumen al mismo total. */}
-      <div className={cn('grid grid-cols-2 gap-px overflow-hidden bg-line lg:grid-cols-4', surfaceCls)}>
-        <div className="flex flex-col gap-1 bg-brand px-4 py-3.5 text-white">
+      <div className={cn('grid grid-cols-2 gap-px overflow-hidden bg-line lg:grid-cols-5', surfaceCls)}>
+        <div className="col-span-2 flex flex-col gap-1 bg-brand px-4 py-3.5 text-white lg:col-span-1">
           <div className="text-meta opacity-70">Saldo de Caja General</div>
           <div className="text-kpi font-semibold tabular-nums">{balances ? formatCurrency(total) : '…'}</div>
-          <div className="text-meta opacity-70">Efectivo + Yape + Plin</div>
+          <div className="text-meta opacity-70">Efectivo + Yape + Plin + POS</div>
         </div>
-        {(['CASH', 'YAPE', 'PLIN'] as const).map((acc) => {
+        {(['CASH', 'YAPE', 'PLIN', 'CARD'] as const).map((acc) => {
           const c = lastCount(reconciliations, acc);
           const v = balanceOf(balances, acc);
           return (
@@ -105,8 +109,10 @@ export function TreasuryTab({ onCount }: { onCount: (acc: TreasuryAccount) => vo
             <input placeholder="Buscar movimiento" aria-label="Buscar movimiento" value={q} onChange={(e) => setQ(e.target.value)} className={cn(fieldCls, 'h-8 pl-8')} />
           </div>
           <Segmented value={view} onChange={setView} ariaLabel="Cuenta"
-            options={[['ALL', 'Todas'], ['CASH', 'Efectivo'], ['YAPE', 'Yape'], ['PLIN', 'Plin'], ['TRANSFERS', 'Traspasos']]} />
+            options={[['ALL', 'Todas'], ['CASH', 'Efectivo'], ['YAPE', 'Yape'], ['PLIN', 'Plin'], ['CARD', 'POS / Tarjeta'], ['TRANSFERS', 'Traspasos']]} />
         </div>
+
+        {view === 'CARD' && <CardPanel />}
 
         {view === 'TRANSFERS' ? (<>
           <p className="px-3 pt-2 text-meta text-ink-muted">Dinero que pasó de una cuenta a otra. No son gastos ni ingresos, no afectan el margen.</p>
@@ -148,7 +154,7 @@ export function TreasuryTab({ onCount }: { onCount: (acc: TreasuryAccount) => vo
               </tr></thead>
               <tbody>
                 {shown.map((m) => (
-                  <tr key={m.id} className="hover:bg-surface-2">
+                  <tr key={m.id} className={cn('hover:bg-surface-2', isCommissionRef(m.referenceType) && 'text-ink-muted')}>
                     <td className={cn(tdCls, 'whitespace-nowrap tabular-nums text-ink-muted')}>{formatDateTime(m.createdAt)}</td>
                     <td className={cn(tdCls, 'py-1.5')}>
                       <div>{m.description}</div>

@@ -2,7 +2,23 @@ import { netSalesByMethod } from '../../utils/session-sales';
 import { prisma } from '../../database/client';
 import { NotFoundError, BusinessError } from '../../utils/errors';
 import { emitEvent } from '../../config/socket';
-import { treasuryService } from '../treasury/treasury.service';
+import { isCardPaymentMethod, treasuryService } from '../treasury/treasury.service';
+
+// Tarjeta (débito + crédito) de una sesión: lo vendido neto de devoluciones
+// y la comisión cobrada encima. Lo que pasó por el POS Izipay = sales + commission.
+export function sessionCardTotals(
+  sales: Array<{ status: string; payments: Array<{ method: string; amount: unknown; commissionAmount?: unknown }>; returns?: Array<{ totalAmount: unknown; refundMethod: string }> }>,
+) {
+  const { byMethod } = netSalesByMethod(sales as never);
+  const net = Math.round(((byMethod['DEBIT_CARD'] ?? 0) + (byMethod['CREDIT_CARD'] ?? 0)) * 100) / 100;
+  let commission = 0;
+  for (const sale of sales) {
+    if (sale.status === 'CANCELLED') continue;
+    for (const p of sale.payments) if (isCardPaymentMethod(p.method)) commission += Number(p.commissionAmount ?? 0);
+  }
+  commission = Math.round(commission * 100) / 100;
+  return { net, commission, gross: Math.round((net + commission) * 100) / 100 };
+}
 
 export class CashService {
   async openSession(
@@ -60,6 +76,7 @@ export class CashService {
     notes?: string,
     toTreasury = false,
     digitalCounts: { method: 'YAPE' | 'PLIN'; countedAmount: number }[] = [],
+    cardCount?: number,
   ) {
     const session = await prisma.cashSession.findFirst({
       where: { id: sessionId, status: 'OPEN' },
@@ -101,6 +118,10 @@ export class CashService {
       return { method: dc.method, expectedAmount: expected, countedAmount: dc.countedAmount, difference: dc.countedAmount - expected };
     });
 
+    // Tarjeta: se cuadra contra el cierre de lote del POS (bruto, con comisión).
+    const card = sessionCardTotals(session.sales);
+    const cardCounted = cardCount ?? card.gross;
+
     const closed = await prisma.$transaction(async (tx) => {
       await tx.cashSession.update({
         where: { id: sessionId },
@@ -135,6 +156,24 @@ export class CashService {
             `Cierre de caja (${r.method}): ${session.cashRegister.name}`, session.userId, 'CASH_SESSION_CLOSE', sessionId, r.method,
           );
         }
+      }
+
+      // POS / Tarjeta: entra lo cobrado y sale la comisión de Izipay, así el
+      // saldo de la cuenta es lo que llega al banco del negocio.
+      if (card.gross > 0 || cardCounted > 0) {
+        if (cardCount !== undefined) {
+          await tx.cashSessionReconciliation.create({
+            data: {
+              cashSessionId: sessionId, method: 'DEBIT_CARD', expectedAmount: card.gross,
+              countedAmount: cardCounted, difference: Math.round((cardCounted - card.gross) * 100) / 100,
+            },
+          });
+        }
+        await treasuryService.recordCardChargeInTx(tx, {
+          gross: cardCounted, commission: card.commission,
+          description: `Cierre de caja (tarjeta): ${session.cashRegister.name}`,
+          userId: session.userId, referenceType: 'CASH_SESSION_CLOSE', referenceId: sessionId,
+        });
       }
 
       return tx.cashSession.findUniqueOrThrow({
@@ -294,6 +333,7 @@ export class CashService {
         refundsByMethod,
         commissionsByMethod,
         cardCommissions,
+        card: sessionCardTotals(session.sales),
         totalWithdrawals,
         totalDeposits,
         debtPayments,

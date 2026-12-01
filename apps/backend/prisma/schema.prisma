@@ -1297,6 +1297,9 @@ enum TreasuryAccount {
   CASH
   YAPE
   PLIN
+  // POS / Tarjeta (Izipay): débito y crédito juntos. Lo cobrado entra bruto y
+  // la comisión sale como movimiento aparte, así el saldo es lo del negocio.
+  CARD
 }
 
 model TreasuryMovement {

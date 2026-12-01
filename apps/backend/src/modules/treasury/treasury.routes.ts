@@ -8,10 +8,12 @@ import path from 'path';
 import fs from 'fs/promises';
 import { ValidationError } from '../../utils/errors';
 import { treasuryService } from './treasury.service';
+import { applyCardBackfill, previewCardBackfill } from './card-backfill.service';
 import { authenticate, authorizeMinRole } from '../../middleware/auth';
 import { parseLimaDate } from '../../utils/timezone';
 
 const router = Router();
+const accountEnum = z.enum(['CASH', 'YAPE', 'PLIN', 'CARD']);
 
 const RECEIPT_DIR = path.join(process.cwd(), 'uploads', 'receipts');
 const receiptUpload = multer({
@@ -44,7 +46,7 @@ router.get('/movements', async (req: Request, res: Response, next: NextFunction)
   try {
     const { type, account, dateFrom, dateTo, page, limit } = z.object({
       type: z.enum(['DEPOSIT', 'WITHDRAWAL']).optional(),
-      account: z.enum(['CASH', 'YAPE', 'PLIN']).optional(),
+      account: accountEnum.optional(),
       dateFrom: z.string().transform((s) => parseLimaDate(s, false)).optional(),
       dateTo: z.string().transform((s) => parseLimaDate(s, true)).optional(),
       page: z.coerce.number().min(1).default(1),
@@ -60,10 +62,34 @@ router.post('/deposits', async (req: Request, res: Response, next: NextFunction)
     const { amount, description, account } = z.object({
       amount: z.number().positive(),
       description: z.string().min(1),
-      account: z.enum(['CASH', 'YAPE', 'PLIN']).default('CASH'),
+      account: accountEnum.default('CASH'),
     }).parse(req.body);
     const movement = await treasuryService.deposit(amount, description, req.user!.sub, account);
     res.status(201).json({ success: true, data: movement });
+  } catch (err) { next(err); }
+});
+
+// POS / Tarjeta: cobrado, comisión y lo del negocio en un rango de fechas.
+router.get('/card/summary', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { dateFrom, dateTo } = z.object({
+      dateFrom: z.string().transform((s) => parseLimaDate(s, false)).optional(),
+      dateTo: z.string().transform((s) => parseLimaDate(s, true)).optional(),
+    }).parse(req.query);
+    res.json({ success: true, data: await treasuryService.getCardSummary(dateFrom, dateTo) });
+  } catch (err) { next(err); }
+});
+
+// Corrección retroactiva: cobros con tarjeta de antes de existir la cuenta.
+router.get('/card/backfill', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json({ success: true, data: await previewCardBackfill() });
+  } catch (err) { next(err); }
+});
+
+router.post('/card/backfill', authorizeMinRole('ADMIN'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json({ success: true, data: await applyCardBackfill(req.user!.sub) });
   } catch (err) { next(err); }
 });
 
@@ -72,7 +98,7 @@ router.post('/deposits', async (req: Request, res: Response, next: NextFunction)
 router.get('/transfers', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { account, page, limit } = z.object({
-      account: z.enum(['CASH', 'YAPE', 'PLIN']).optional(),
+      account: accountEnum.optional(),
       page: z.coerce.number().min(1).default(1),
       limit: z.coerce.number().min(1).max(100).default(25),
     }).parse(req.query);
@@ -84,8 +110,8 @@ router.get('/transfers', async (req: Request, res: Response, next: NextFunction)
 router.post('/transfers', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { fromAccount, toAccount, amount, notes } = z.object({
-      fromAccount: z.enum(['CASH', 'YAPE', 'PLIN']),
-      toAccount: z.enum(['CASH', 'YAPE', 'PLIN']),
+      fromAccount: accountEnum,
+      toAccount: accountEnum,
       amount: z.number().positive(),
       notes: z.string().optional(),
     }).parse(req.body);
@@ -254,7 +280,7 @@ router.post('/expenses/:id/void', async (req: Request, res: Response, next: Next
 router.get('/reconciliations', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { account, page, limit } = z.object({
-      account: z.enum(['CASH', 'YAPE', 'PLIN']).optional(),
+      account: accountEnum.optional(),
       page: z.coerce.number().min(1).default(1),
       limit: z.coerce.number().min(1).max(100).default(25),
     }).parse(req.query);
@@ -266,7 +292,7 @@ router.get('/reconciliations', async (req: Request, res: Response, next: NextFun
 router.post('/reconcile', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { account, countedAmount, notes, date } = z.object({
-      account: z.enum(['CASH', 'YAPE', 'PLIN']),
+      account: accountEnum,
       countedAmount: z.number().min(0),
       notes: z.string().optional(),
       date: z.string().transform((s) => parseLimaDate(s, false)).optional(),
