@@ -455,8 +455,18 @@ export class SalesService {
     // una venta puede ser parte al contado y parte fiada. paidAmount guarda
     // lo ya cobrado (todo lo no-crédito) y currentBalance del cliente solo
     // sube por la porción realmente fiada (no por el total de la venta).
-    const creditPortion = input.payments.filter((p) => p.method === 'CREDIT').reduce((sum, p) => sum + p.amount, 0);
-    const nonCreditPaid = input.payments.filter((p) => p.method !== 'CREDIT').reduce((sum, p) => sum + p.amount, 0);
+    //
+    // Todo en céntimos exactos y con paidAmount = total - fiado: así lo que
+    // queda pendiente en la venta es EXACTAMENTE lo que subió la deuda del
+    // cliente. Antes paidAmount sumaba lo entregado (con vuelto incluido) y
+    // los floats sin redondear, y la deuda quedaba descuadrada por céntimos
+    // (p. ej. -0.05 tras pagar "exacto").
+    const toCents = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+    const rawCredit = input.payments.filter((p) => p.method === 'CREDIT').reduce((sum, p) => sum + p.amount, 0);
+    const creditPortion = toCents(Math.min(rawCredit, totalAmount));
+    const nonCreditPaid = creditPortion > 0
+      ? toCents(toCents(totalAmount) - creditPortion)
+      : input.payments.filter((p) => p.method !== 'CREDIT').reduce((sum, p) => sum + p.amount, 0);
 
     // Sin cliente no hay a quién cargarle la deuda — una venta fiada
     // "anónima" dejaría el monto sin registrar en ninguna cuenta por cobrar.
@@ -895,10 +905,14 @@ export class SalesService {
       }
 
       // Revertir crédito si aplica
-      if (sale.isCredit && sale.customerId) {
+      // Solo lo que aún se debía de esta venta: la parte pagada al contado
+      // nunca subió la deuda y los abonos ya la bajaron (antes se restaba
+      // el total y el saldo del cliente quedaba en negativo).
+      const creditOutstanding = Math.round((Number(sale.totalAmount) - Number(sale.paidAmount)) * 100) / 100;
+      if (sale.isCredit && sale.customerId && creditOutstanding > 0) {
         await tx.customer.update({
           where: { id: sale.customerId },
-          data: { currentBalance: { decrement: Number(sale.totalAmount) } },
+          data: { currentBalance: { decrement: creditOutstanding } },
         });
       }
 

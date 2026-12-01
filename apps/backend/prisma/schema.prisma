@@ -1780,6 +1780,17 @@ model CustomerDebtPayment {
   // registros creados antes de este campo no lo tienen (se tratan como su
   // propio grupo de 1).
   groupId    String?  @map("group_id")
+  // Recargo de tarjeta cobrado encima de este abono (no reduce la deuda).
+  commissionAmount Decimal   @default(0) @map("commission_amount") @db.Decimal(12, 2)
+  // N° de operación Yape/Plin/voucher.
+  reference        String?
+  // Caja abierta en la que entró el efectivo (null = Caja General / digital).
+  cashSessionId    String?   @map("cash_session_id")
+  userId           String?   @map("user_id")
+  // Abono anulado (se registró por error): ya no cuenta para la deuda.
+  voidedAt         DateTime? @map("voided_at")
+  voidedById       String?   @map("voided_by_id")
+  voidReason       String?   @map("void_reason")
 
   customer Customer @relation(fields: [customerId], references: [id])
   sale     Sale?    @relation(fields: [saleId], references: [id])

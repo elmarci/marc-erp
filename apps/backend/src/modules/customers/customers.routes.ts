@@ -1,16 +1,18 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { v4 as uuidv4 } from 'uuid';
 import { prisma } from '../../database/client';
 import { authenticate } from '../../middleware/auth';
 import { Prisma } from '@prisma/client';
 import { sendExcel } from '../../utils/excel';
-import { treasuryService, methodToAccount } from '../treasury/treasury.service';
-import { emitEvent } from '../../config/socket';
+import debtRouter from './debt.routes';
 
 const router = Router();
 
 router.use(authenticate);
+
+// Fiados: estado de cuenta, cobros, anulación y lista de por cobrar (va antes
+// de '/:id' para que '/receivables' no se tome como un id).
+router.use(debtRouter);
 
 const CUSTOMER_TYPE_LABELS: Record<string, string> = {
   REGULAR: 'Regular', WHOLESALE: 'Mayorista', VIP: 'VIP', CREDIT: 'Crédito',
@@ -164,169 +166,6 @@ router.delete('/:id', async (req: Request, res: Response, next: NextFunction) =>
     if (!customer) { res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Cliente no encontrado.' } }); return; }
     await prisma.customer.update({ where: { id: req.params.id }, data: { deletedAt: new Date(), isActive: false } });
     res.json({ success: true, message: 'Cliente eliminado.' });
-  } catch (err) { next(err); }
-});
-
-// Ventas fiadas de este cliente que aún tienen saldo pendiente — para que el
-// cajero elija a cuál aplicar el pago (trazabilidad: cada pago queda ligado
-// a una venta específica, no solo a un saldo general).
-router.get('/:id/unpaid-sales', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const customer = await prisma.customer.findFirst({ where: { id: req.params.id, deletedAt: null } });
-    if (!customer) { res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Cliente no encontrado.' } }); return; }
-
-    const sales = await prisma.sale.findMany({
-      where: { customerId: req.params.id, isCredit: true, status: 'COMPLETED' },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, saleNumber: true, createdAt: true, totalAmount: true, paidAmount: true },
-    });
-    const unpaid = sales
-      .map((s) => ({ ...s, outstanding: Number(s.totalAmount) - Number(s.paidAmount) }))
-      .filter((s) => s.outstanding > 0.009);
-
-    res.json({ success: true, data: unpaid });
-  } catch (err) { next(err); }
-});
-
-// Un pago puede aplicarse a varias ventas fiadas a la vez (el cajero elige
-// cuáles, no es reparto automático sobre TODA la deuda).
-//
-// A dónde va el dinero:
-// - Efectivo con una caja abierta en ese momento: se registra como
-//   movimiento de ESA sesión (igual que una venta en efectivo) y llega a
-//   Caja General recién cuando esa caja se cierra — así el conteo físico del
-//   cajero cuadra (ese billete ya está en su cajón).
-// - Yape/Plin, o efectivo sin ninguna caja abierta: no hay cajón físico que
-//   cuadrar ni cierre que lo vaya a recoger después, así que se deposita
-//   DIRECTO en Caja General en el momento del cobro — si no, ese dinero
-//   nunca queda registrado en ningún lado.
-router.post('/:id/payments', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { allocations, method, notes, cashSessionId } = z.object({
-      allocations: z.array(z.object({
-        saleId: z.string().uuid(),
-        amount: z.coerce.number().positive(),
-      })).min(1),
-      method: z.enum(['CASH', 'YAPE', 'PLIN', 'TRANSFER', 'DEBIT_CARD', 'CREDIT_CARD', 'OTHER']),
-      notes: z.string().optional(),
-      cashSessionId: z.string().uuid().optional(),
-    }).parse(req.body);
-
-    const customer = await prisma.customer.findFirst({ where: { id: req.params.id, deletedAt: null } });
-    if (!customer) { res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Cliente no encontrado.' } }); return; }
-
-    const saleIds = allocations.map((a) => a.saleId);
-    const sales = await prisma.sale.findMany({ where: { id: { in: saleIds }, customerId: req.params.id, isCredit: true } });
-    const salesById = new Map(sales.map((s) => [s.id, s]));
-
-    const payments: { saleId: string; saleNumber: string; amount: number }[] = [];
-    for (const a of allocations) {
-      const sale = salesById.get(a.saleId);
-      if (!sale) { res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Una de las ventas fiadas no fue encontrada para este cliente.' } }); return; }
-      const outstanding = Number(sale.totalAmount) - Number(sale.paidAmount);
-      if (outstanding <= 0.009) {
-        res.status(400).json({ success: false, error: { code: 'BUSINESS_ERROR', message: `La venta ${sale.saleNumber} ya está saldada.` } }); return;
-      }
-      payments.push({ saleId: a.saleId, saleNumber: sale.saleNumber, amount: Math.min(a.amount, outstanding) });
-    }
-
-    const totalPaid = payments.reduce((s, p) => s + p.amount, 0);
-    const customerName = `${customer.firstName ?? ''} ${customer.lastName ?? ''}`.trim() || customer.businessName || 'cliente';
-    const description = `Cobro de deuda (${customerName}) — ${payments.map((p) => p.saleNumber).join(', ')}`;
-
-    let cashSession = null;
-    if (method === 'CASH' && cashSessionId) {
-      cashSession = await prisma.cashSession.findFirst({ where: { id: cashSessionId, status: 'OPEN' } });
-    }
-
-    // Un solo pago puede aplicarse a varias ventas (allocations) — todas las
-    // filas creadas acá comparten este id para poder mostrarlas agrupadas
-    // como "un pago" en vez de una fila suelta por cada venta.
-    const groupId = uuidv4();
-
-    const updatedCustomer = await prisma.$transaction(async (tx) => {
-      for (const p of payments) {
-        await tx.sale.update({ where: { id: p.saleId }, data: { paidAmount: { increment: p.amount } } });
-        await tx.customerDebtPayment.create({
-          data: { customerId: req.params.id, saleId: p.saleId, amount: p.amount, method, notes, groupId },
-        });
-      }
-
-      const customerAfter = await tx.customer.update({
-        where: { id: req.params.id },
-        data: { currentBalance: { decrement: totalPaid } },
-      });
-
-      if (cashSession) {
-        // Efectivo dentro de una sesión abierta: espera al cierre de esa
-        // caja para no contar el mismo billete dos veces en Caja General.
-        await tx.cashMovement.create({
-          data: {
-            cashSessionId: cashSession.id, type: 'DEPOSIT', amount: totalPaid, reason: description, notes,
-            referenceType: 'DEBT_PAYMENT', referenceId: customer.id,
-          },
-        });
-      } else {
-        // Sin sesión que lo cuadre (Yape/Plin, o efectivo cobrado fuera de
-        // una caja abierta): va directo a Caja General, referenciado al
-        // cliente para trazabilidad.
-        await treasuryService.recordMovementInTx(
-          tx, 'DEPOSIT', totalPaid, description, req.user!.sub, 'DEBT_PAYMENT', customer.id, methodToAccount(method),
-        );
-      }
-
-      return customerAfter;
-    });
-
-    if (!cashSession) emitEvent('erp:cash-updated');
-
-    res.json({
-      success: true,
-      data: {
-        paid: totalPaid,
-        appliedTo: payments,
-        remaining: Number(updatedCustomer.currentBalance),
-        customer: updatedCustomer,
-      },
-    });
-  } catch (err) { next(err); }
-});
-
-router.get('/:id/debt-payments', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const customer = await prisma.customer.findFirst({ where: { id: req.params.id, deletedAt: null } });
-    if (!customer) { res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Cliente no encontrado.' } }); return; }
-
-    const payments = await prisma.customerDebtPayment.findMany({
-      where: { customerId: req.params.id },
-      orderBy: { paidAt: 'desc' },
-      include: { sale: { select: { saleNumber: true } } },
-    });
-
-    // Agrupa las filas que vienen del mismo pago (mismo groupId) para que el
-    // cliente vea "un pago de S/X" con el detalle de a qué ventas se aplicó,
-    // en vez de una fila repetida por cada venta. Los registros anteriores a
-    // este campo (groupId null) no tienen con qué agruparse — cada uno queda
-    // como su propio grupo de una sola venta.
-    const groups = new Map<string, typeof payments>();
-    for (const p of payments) {
-      const key = p.groupId ?? p.id;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key)!.push(p);
-    }
-
-    const grouped = Array.from(groups.entries())
-      .map(([groupId, rows]) => ({
-        groupId,
-        paidAt: rows[0].paidAt,
-        method: rows[0].method,
-        notes: rows[0].notes,
-        amount: rows.reduce((s, r) => s + Number(r.amount), 0),
-        allocations: rows.map((r) => ({ id: r.id, saleId: r.saleId, saleNumber: r.sale?.saleNumber ?? null, amount: Number(r.amount) })),
-      }))
-      .sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
-
-    res.json({ success: true, data: grouped });
   } catch (err) { next(err); }
 });
 

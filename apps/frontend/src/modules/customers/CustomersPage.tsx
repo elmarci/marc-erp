@@ -2,7 +2,7 @@
 // consumos, deuda). Crear, editar, cobrar deuda y eliminar.
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { FileSpreadsheet, Pencil, Plus, ShoppingCart, Trash2, UserCheck } from 'lucide-react';
+import { FileSpreadsheet, HandCoins, Pencil, Plus, ShoppingCart, Trash2, UserCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   Btn, EmptyState, FilterBar, PageHeader, Pagination, RowMenu, StatusBadge, surfaceCls, tableCls, tdCls, thCls, useConfirm,
@@ -13,6 +13,7 @@ import { downloadExcel } from '@/lib/exportExcel';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { CustomerDetail } from './CustomerDetail';
 import { CustomerModal } from './CustomerForms';
+import { ReceivablesTable } from './Receivables';
 import { TYPE_LABELS, fullName, hasStoreAccount, type Customer } from './types';
 
 const PAGE_SIZE = 25;
@@ -24,6 +25,9 @@ export function CustomersPage() {
   const debouncedSearch = useDebouncedValue(search, 300);
   const [page, setPage] = useState(1);
   const [onlineOnly, setOnlineOnly] = useState(false);
+  // Vista "Por cobrar": solo los que deben fiado, de mayor a menor.
+  const [debtOnly, setDebtOnly] = useState(false);
+  const [detailId, setDetailId] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [editCustomer, setEditCustomer] = useState<Customer | undefined>();
   const [detailCustomer, setDetailCustomer] = useState<Customer | undefined>();
@@ -42,7 +46,13 @@ export function CustomersPage() {
   const customers = data?.data ?? [];
   // La ficha abierta se actualiza con la lista (por ejemplo, el saldo tras
   // cobrar una deuda).
-  const detail = detailCustomer ? (customers.find((c) => c.id === detailCustomer.id) ?? detailCustomer) : undefined;
+  const { data: fetchedDetail } = useQuery({
+    queryKey: ['customers', 'one', detailId],
+    queryFn: async () => (await api.get<{ data: Customer }>(`/customers/${detailId}`)).data.data,
+    enabled: !!detailId,
+  });
+  const detail = detailCustomer ? (customers.find((c) => c.id === detailCustomer.id) ?? detailCustomer)
+    : detailId ? fetchedDetail : undefined;
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.delete(`/customers/${id}`),
@@ -50,7 +60,7 @@ export function CustomersPage() {
     onError: (err) => toast.error(getErrorMessage(err)),
   });
 
-  const openEdit = (c: Customer) => { setEditCustomer(c); setDetailCustomer(undefined); setShowModal(true); };
+  const openEdit = (c: Customer) => { setEditCustomer(c); setDetailCustomer(undefined); setDetailId(null); setShowModal(true); };
   const remove = async (c: Customer) => {
     const r = await confirm({ title: `Eliminar a ${fullName(c)}`, confirmLabel: 'Eliminar', tone: 'danger' });
     if (r.ok) deleteMutation.mutate(c.id);
@@ -71,21 +81,28 @@ export function CustomersPage() {
       <div className={cn('overflow-hidden', surfaceCls)}>
         <FilterBar
           search={{ value: search, onChange: (v) => { setSearch(v); setPage(1); }, placeholder: 'Buscar por nombre, DNI, teléfono' }}
-          quick={
-            <button type="button" aria-pressed={onlineOnly} onClick={() => { setOnlineOnly((v) => !v); setPage(1); }}
+          quick={<>
+            <button type="button" aria-pressed={debtOnly} onClick={() => { setDebtOnly((v) => !v); setOnlineOnly(false); setPage(1); }}
+              className={cn('tap inline-flex h-8 items-center gap-1.5 rounded-ctl px-2.5 text-table font-medium transition-colors [&_svg]:size-4',
+                debtOnly ? 'bg-brand text-white' : 'text-ink-muted shadow-[inset_0_0_0_1px_hsl(var(--line-strong))] hover:bg-surface-2 hover:text-ink')}>
+              <HandCoins />Por cobrar
+            </button>
+            <button type="button" aria-pressed={onlineOnly} onClick={() => { setOnlineOnly((v) => !v); setDebtOnly(false); setPage(1); }}
               className={cn('tap inline-flex h-8 items-center gap-1.5 rounded-ctl px-2.5 text-table font-medium transition-colors [&_svg]:size-4',
                 onlineOnly ? 'bg-brand text-white' : 'text-ink-muted shadow-[inset_0_0_0_1px_hsl(var(--line-strong))] hover:bg-surface-2 hover:text-ink')}>
               <ShoppingCart />Solo tienda online
             </button>
-          }
+          </>}
           chips={[
             ...(search ? [{ key: 'q', label: 'Búsqueda', value: search, onRemove: () => { setSearch(''); setPage(1); } }] : []),
             ...(onlineOnly ? [{ key: 'on', label: 'Solo', value: 'Tienda online', onRemove: () => { setOnlineOnly(false); setPage(1); } }] : []),
+            ...(debtOnly ? [{ key: 'debt', label: 'Solo', value: 'Por cobrar', onRemove: () => setDebtOnly(false) }] : []),
           ]}
-          onClear={() => { setSearch(''); setOnlineOnly(false); setPage(1); }}
+          onClear={() => { setSearch(''); setOnlineOnly(false); setDebtOnly(false); setPage(1); }}
         />
 
-        {isLoading ? <div className="py-12 text-center text-table text-ink-muted">Cargando…</div>
+        {debtOnly ? <ReceivablesTable search={search} onOpen={(id) => { setDetailCustomer(undefined); setDetailId(id); }} />
+          : isLoading ? <div className="py-12 text-center text-table text-ink-muted">Cargando…</div>
           : customers.length === 0 ? <EmptyState icon={UserCheck} title={search ? 'No se encontraron clientes.' : 'No hay clientes registrados.'} /> : (
           <div className="overflow-x-auto">
             <table className={tableCls}>
@@ -129,13 +146,13 @@ export function CustomersPage() {
             </table>
           </div>
         )}
-        {data && data.pagination.totalPages > 1 && (
+        {!debtOnly && data && data.pagination.totalPages > 1 && (
           <Pagination page={page} totalPages={data.pagination.totalPages} total={data.pagination.total} pageSize={PAGE_SIZE} onPage={setPage} />
         )}
       </div>
 
       {showModal && <CustomerModal customer={editCustomer} onClose={() => { setShowModal(false); setEditCustomer(undefined); }} />}
-      {detail && <CustomerDetail customer={detail} onEdit={() => openEdit(detail)} onClose={() => setDetailCustomer(undefined)} />}
+      {detail && <CustomerDetail customer={detail} onEdit={() => openEdit(detail)} onClose={() => { setDetailCustomer(undefined); setDetailId(null); }} />}
     </div>
   );
 }

@@ -20,7 +20,7 @@ export interface CustomerSale {
 }
 
 export interface UnpaidSale {
-  id: string; saleNumber: string; createdAt: string; totalAmount: number; paidAmount: number; outstanding: number;
+  id: string; saleNumber: string; createdAt: string; totalAmount: number; creditAmount: number; paidOnCredit: number; outstanding: number;
 }
 
 export const AUTH_PROVIDER_LABELS: Record<string, string> = { PASSWORD: 'Correo/contraseña', GOOGLE: 'Google' };
