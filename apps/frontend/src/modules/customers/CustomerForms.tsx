@@ -1,14 +1,11 @@
-// Ventanas de Clientes: crear o editar un cliente y cobrar su deuda.
+// Ventana de Clientes: crear o editar un cliente (el cobro de fiados está en DebtModals.tsx).
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { DollarSign } from 'lucide-react';
 import { toast } from 'sonner';
 import { Btn, Check, Field, Modal, fieldCls } from '@/components/erp';
 import { api, getErrorMessage } from '@/services/api';
-import { cn, formatCurrency, formatDateTime } from '@/lib/utils';
-import { usePosStore } from '@/stores/posStore';
-import { printDebtPaymentReceipt } from './printDebtPaymentReceipt';
-import { PAYMENT_METHODS_OPTS, TYPE_LABELS, fullName, type Customer, type UnpaidSale } from './types';
+import { cn } from '@/lib/utils';
+import { TYPE_LABELS, type Customer } from './types';
 
 /* ─── Crear o editar cliente ────────────────────────────────────────────── */
 export function CustomerModal({ customer, onClose }: { customer?: Customer; onClose: () => void }) {
@@ -98,150 +95,6 @@ export function CustomerModal({ customer, onClose }: { customer?: Customer; onCl
             Cliente activo
           </label>
         )}
-      </div>
-    </Modal>
-  );
-}
-
-/* ─── Cobrar deuda ──────────────────────────────────────────────────────── */
-export function DebtPaymentModal({ customer, onClose, onPaid }: {
-  customer: Customer; onClose: () => void; onPaid: () => void;
-}) {
-  const queryClient = useQueryClient();
-  const cashSessionId = usePosStore((s) => s.cashSessionId);
-  const debt = Number(customer.currentBalance);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [amount, setAmount] = useState('');
-  const [amountTouched, setAmountTouched] = useState(false);
-  const [method, setMethod] = useState('CASH');
-  const [notes, setNotes] = useState('');
-
-  const { data: unpaidSales, isLoading } = useQuery({
-    queryKey: ['customer-unpaid-sales', customer.id],
-    queryFn: async () => (await api.get<{ data: UnpaidSale[] }>(`/customers/${customer.id}/unpaid-sales`)).data.data,
-  });
-
-  // unpaidSales viene del más antiguo al más reciente: el monto se reparte en
-  // ese orden entre las ventas elegidas.
-  const selectedSales = (unpaidSales ?? []).filter((s) => selectedIds.has(s.id));
-  const selectedTotal = selectedSales.reduce((sum, s) => sum + s.outstanding, 0);
-
-  const toggleSale = (s: UnpaidSale) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(s.id)) next.delete(s.id); else next.add(s.id);
-      return next;
-    });
-    setAmountTouched(false);
-  };
-
-  const effectiveAmount = amountTouched ? parseFloat(amount) || 0 : selectedTotal;
-
-  const buildAllocations = () => {
-    let remaining = effectiveAmount;
-    const allocations: Array<{ saleId: string; amount: number }> = [];
-    for (const s of selectedSales) {
-      if (remaining <= 0) break;
-      const applied = Math.min(remaining, s.outstanding);
-      if (applied > 0) allocations.push({ saleId: s.id, amount: applied });
-      remaining -= applied;
-    }
-    return allocations;
-  };
-
-  const mutation = useMutation({
-    mutationFn: () => api.post(`/customers/${customer.id}/payments`, {
-      allocations: buildAllocations(),
-      method,
-      notes: notes || undefined,
-      cashSessionId: method === 'CASH' ? cashSessionId ?? undefined : undefined,
-    }),
-    onSuccess: (res) => {
-      const { paid, remaining, appliedTo } = res.data.data as {
-        paid: number; remaining: number; appliedTo: Array<{ saleNumber: string; amount: number }>;
-      };
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      queryClient.invalidateQueries({ queryKey: ['customer-sales', customer.id] });
-      queryClient.invalidateQueries({ queryKey: ['customer-unpaid-sales', customer.id] });
-      queryClient.invalidateQueries({ queryKey: ['customer-debt-payments', customer.id] });
-      toast.success(`Pago de ${formatCurrency(paid)} registrado. Saldo total restante: ${formatCurrency(remaining)}`);
-      printDebtPaymentReceipt({
-        customerName: fullName(customer),
-        paidAt: new Date().toISOString(),
-        amount: paid,
-        method,
-        appliedTo,
-        remaining,
-      });
-      onPaid();
-    },
-    onError: (err) => toast.error(getErrorMessage(err)),
-  });
-
-  const canSubmit = selectedIds.size > 0 && effectiveAmount > 0 && effectiveAmount <= selectedTotal + 0.009;
-  const allSelected = !!unpaidSales && unpaidSales.length > 0 && selectedIds.size === unpaidSales.length;
-
-  return (
-    <Modal open onOpenChange={(o) => !o && onClose()} size="sm" title="Registrar pago de deuda" description={fullName(customer)}
-      footer={<>
-        <Btn onClick={onClose}>Cancelar</Btn>
-        <Btn variant="primary" onClick={() => mutation.mutate()} loading={mutation.isPending} disabled={!canSubmit}><DollarSign />Confirmar pago</Btn>
-      </>}>
-      <div className="flex flex-col gap-4">
-        <div className="flex items-center justify-between gap-3 rounded-ctl bg-surface-2 px-3 py-2.5">
-          <div>
-            <p className="text-meta text-ink-muted">Deuda pendiente (total)</p>
-            <p className="text-kpi font-semibold tabular-nums text-bad-ink">{formatCurrency(debt)}</p>
-          </div>
-          {/* Para saldar todo sin marcar cada venta fiada una por una. */}
-          {unpaidSales && unpaidSales.length > 0 && !allSelected && (
-            <Btn size="sm" onClick={() => { setSelectedIds(new Set(unpaidSales.map((s) => s.id))); setAmountTouched(false); }}>Pagar toda la deuda</Btn>
-          )}
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <span className="text-table font-medium text-ink">¿A cuáles ventas fiadas aplica este pago? (puede elegir varias)</span>
-          {isLoading ? <p className="py-4 text-center text-table text-ink-muted">Cargando…</p>
-            : !unpaidSales || unpaidSales.length === 0 ? <p className="py-4 text-center text-table text-ink-muted">Sin ventas fiadas pendientes.</p>
-            : (
-              <div className="max-h-56 divide-y divide-line overflow-y-auto rounded-ctl border border-line">
-                {unpaidSales.map((s) => (
-                  <label key={s.id} className={cn('flex cursor-pointer items-center justify-between gap-3 px-3 py-2', selectedIds.has(s.id) ? 'bg-brand-soft' : 'hover:bg-surface-2')}>
-                    <span className="flex items-center gap-2.5">
-                      <Check checked={selectedIds.has(s.id)} onChange={() => toggleSale(s)} label={`Elegir ${s.saleNumber}`} />
-                      <span>
-                        <span className="block font-mono text-meta font-medium text-ink">{s.saleNumber}</span>
-                        <span className="block text-meta text-ink-muted">{formatDateTime(s.createdAt)}</span>
-                      </span>
-                    </span>
-                    <span className="text-table font-semibold tabular-nums">{formatCurrency(s.outstanding)}</span>
-                  </label>
-                ))}
-              </div>
-            )}
-        </div>
-
-        {selectedIds.size > 0 && (<>
-          <Field label={`Monto a pagar (S/), ${selectedIds.size} venta${selectedIds.size !== 1 ? 's' : ''} elegida${selectedIds.size !== 1 ? 's' : ''}`}
-            hint={`Total elegido: ${formatCurrency(selectedTotal)}. Si el monto es menor, se aplica primero a la venta más antigua.`}>
-            <input type="number" min={0.01} max={selectedTotal} step={0.10} autoFocus
-              value={amountTouched ? amount : selectedTotal.toFixed(2)}
-              onChange={(e) => { setAmount(e.target.value); setAmountTouched(true); }}
-              className={cn(fieldCls, 'h-11 text-right text-section font-semibold tabular-nums')} />
-          </Field>
-          <Field label="Método de pago"
-            hint={method === 'CASH' && !cashSessionId ? <span className="text-warn-ink">No tienes una caja abierta: este cobro no se reflejará en un arqueo.</span> : undefined}>
-            <select className={fieldCls} value={method} onChange={(e) => setMethod(e.target.value)}>
-              {PAYMENT_METHODS_OPTS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          </Field>
-          <Field label="Notas (opcional)"><input className={fieldCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Observaciones…" /></Field>
-          {effectiveAmount > 0 && effectiveAmount < selectedTotal - 0.009 && (
-            <p className="rounded-ctl bg-surface-2 px-3 py-2 text-center text-table">
-              Saldo restante de lo elegido: <strong className="tabular-nums">{formatCurrency(selectedTotal - effectiveAmount)}</strong>
-            </p>
-          )}
-        </>)}
       </div>
     </Modal>
   );
