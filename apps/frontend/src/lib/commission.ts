@@ -19,3 +19,14 @@ export function cardCommission(amount: number, percent: number): number {
 }
 
 export const DEFAULT_CARD_COMMISSION_PERCENT = 3.5;
+
+// Débito y crédito son lo mismo para el negocio (misma comisión, mismo POS):
+// en pantallas y arqueos se muestran juntos como "Tarjeta" (clave DEBIT_CARD).
+export function mergeCardMethods<T extends Record<string, number>>(byMethod: T): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(byMethod)) {
+    const key = k === 'CREDIT_CARD' ? 'DEBIT_CARD' : k;
+    out[key] = Math.round(((out[key] ?? 0) + Number(v)) * 100) / 100;
+  }
+  return out;
+}

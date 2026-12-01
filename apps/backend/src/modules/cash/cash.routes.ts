@@ -101,7 +101,7 @@ router.get('/sessions/:id/summary', async (req: Request, res: Response, next: Ne
 
 router.post('/sessions/:id/close', authorizeMinRole('CASHIER'), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { closingAmount, notes, toTreasury, digitalCounts } = z.object({
+    const { closingAmount, notes, toTreasury, digitalCounts, cardCount } = z.object({
       closingAmount: z.number().min(0),
       notes: z.string().optional(),
       toTreasury: z.boolean().optional(),
@@ -111,9 +111,12 @@ router.post('/sessions/:id/close', authorizeMinRole('CASHIER'), async (req: Requ
         method: z.enum(['YAPE', 'PLIN']),
         countedAmount: z.number().min(0),
       })).optional(),
+      // Total del "cierre de lote" del POS Izipay (débito + crédito, con la
+      // comisión). Va siempre a la cuenta POS / Tarjeta de Caja General.
+      cardCount: z.number().min(0).optional(),
     }).parse(req.body);
 
-    const session = await cashService.closeSession(req.params.id, closingAmount, notes, toTreasury, digitalCounts);
+    const session = await cashService.closeSession(req.params.id, closingAmount, notes, toTreasury, digitalCounts, cardCount);
     res.json({ success: true, data: session });
   } catch (err) { next(err); }
 });

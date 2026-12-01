@@ -265,7 +265,7 @@ router.post('/returns', authorizeMinRole('WAREHOUSE'), async (req: Request, res:
       reasonCode: z.string(),
       items: z.array(z.object({ productId: z.string().uuid(), quantity: z.coerce.number().positive() })).min(1),
       amount: z.coerce.number().min(0).optional(),
-      refundAccount: z.enum(['CASH', 'YAPE', 'PLIN']).optional(),
+      refundAccount: z.enum(['CASH', 'YAPE', 'PLIN', 'CARD']).optional(),
       docSeries: z.string().max(10).nullable().optional(),
       docNumber: z.string().max(20).nullable().optional(),
       docIssueDate: z.coerce.date().nullable().optional(),

@@ -1,5 +1,5 @@
 // Cierre de caja: una tabla "Debe haber / Hay / Diferencia" por medio de pago.
-// Yape y Plin solo se piden si hubo ventas por ese medio en la sesión. El
+// Yape, Plin y Tarjeta solo se piden si hubo ventas por ese medio en la sesión. El
 // arqueo se imprime solo al cerrar, igual que antes.
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -18,6 +18,7 @@ export function CloseSessionDialog({ sessionId, summary, onClose, onClosed }: {
   const [cash, setCash] = useState('');
   const [yape, setYape] = useState('');
   const [plin, setPlin] = useState('');
+  const [card, setCard] = useState('');
   const [notes, setNotes] = useState('');
   const [toTreasury, setToTreasury] = useState(true);
 
@@ -25,6 +26,9 @@ export function CloseSessionDialog({ sessionId, summary, onClose, onClosed }: {
   const expected = Number(sm.netCash);
   const expectedYape = sm.salesByMethod['YAPE'] ?? 0;
   const expectedPlin = sm.salesByMethod['PLIN'] ?? 0;
+  // Tarjeta: se compara con el total del "cierre de lote" del POS Izipay, que
+  // incluye la comisión cobrada al cliente.
+  const expectedCard = sm.card?.gross ?? 0;
   const counted = parseFloat(cash) || 0;
   const diff = counted - expected;
 
@@ -32,8 +36,9 @@ export function CloseSessionDialog({ sessionId, summary, onClose, onClosed }: {
     { key: 'CASH', label: 'Efectivo', expected, value: cash, set: setCash },
     ...(expectedYape > 0 ? [{ key: 'YAPE', label: 'Yape', expected: expectedYape, value: yape, set: setYape }] : []),
     ...(expectedPlin > 0 ? [{ key: 'PLIN', label: 'Plin', expected: expectedPlin, value: plin, set: setPlin }] : []),
+    ...(expectedCard > 0 ? [{ key: 'CARD', label: 'Tarjeta (POS)', expected: expectedCard, value: card, set: setCard }] : []),
   ];
-  const digitalCounts = rows.filter((r) => r.key !== 'CASH')
+  const digitalCounts = rows.filter((r) => r.key === 'YAPE' || r.key === 'PLIN')
     .map((r) => ({ method: r.key as 'YAPE' | 'PLIN', countedAmount: parseFloat(r.value) || 0 }));
   const missing = rows.some((r) => r.value === '');
   // Diferencial total = suma de las diferencias de cada medio: un −2 en efectivo
@@ -43,6 +48,7 @@ export function CloseSessionDialog({ sessionId, summary, onClose, onClosed }: {
   const mutation = useMutation({
     mutationFn: () => api.post(`/cash/sessions/${sessionId}/close`, {
       closingAmount: counted, toTreasury, digitalCounts, notes: notes.trim() || undefined,
+      ...(expectedCard > 0 ? { cardCount: parseFloat(card) || 0 } : {}),
     }),
     onSuccess: (res) => {
       const closed = res.data.data;
@@ -61,7 +67,7 @@ export function CloseSessionDialog({ sessionId, summary, onClose, onClosed }: {
   return (
     <Modal open onOpenChange={(o) => !o && onClose()} size="sm" keepOpen
       title={`Cerrar ${summary.session.cashRegister.name}`}
-      description={rows.length > 1 ? 'Cuenta el efectivo y confirma lo que llegó por Yape y Plin.' : 'Cuenta el efectivo que hay en la caja.'}
+      description={rows.length > 1 ? 'Cuenta el efectivo y confirma lo que llegó por los otros medios.' : 'Cuenta el efectivo que hay en la caja.'}
       footer={<>
         <Btn onClick={onClose}>Volver</Btn>
         <Btn variant="danger" disabled={missing} loading={mutation.isPending} onClick={() => mutation.mutate()}>Confirmar cierre de caja</Btn>
@@ -95,7 +101,10 @@ export function CloseSessionDialog({ sessionId, summary, onClose, onClosed }: {
             <tbody>
               {rows.map((r, i) => (
                 <tr key={r.key}>
-                  <td className="h-12 border-b border-line px-5 font-medium">{r.label}</td>
+                  <td className="h-12 border-b border-line px-5 font-medium">
+                    {r.label}
+                    {r.key === 'CARD' && <span className="block text-meta font-normal text-ink-muted">Total del cierre de lote</span>}
+                  </td>
                   <td className="border-b border-line px-2 text-right tabular-nums text-ink-muted">{formatCurrency(r.expected)}</td>
                   <td className="border-b border-line px-2">
                     <input type="number" inputMode="decimal" min={0} step={0.1} placeholder="0.00" autoFocus={i === 0}
@@ -124,7 +133,7 @@ export function CloseSessionDialog({ sessionId, summary, onClose, onClosed }: {
           <span className="pt-0.5"><Check checked={toTreasury} onChange={() => setToTreasury((v) => !v)} label="Depositar en Caja General" /></span>
           <span className="text-table">
             <span className="font-medium text-ink">Depositar en Caja General</span>
-            <span className="block text-meta text-ink-muted">El efectivo contado pasa al fondo general del negocio. Lo de Yape y Plin pasa siempre a su cuenta.</span>
+            <span className="block text-meta text-ink-muted">El efectivo contado pasa al fondo general del negocio. Lo de Yape, Plin y Tarjeta pasa siempre a su cuenta (a Tarjeta ya sin la comisión).</span>
           </span>
         </label>
 

@@ -7,6 +7,7 @@ import { Btn, EmptyState, Modal, Panel, Segmented, surfaceCls, tableCls, thCls, 
 import { BottleDepositManager } from '@/modules/bottle-deposits/BottleDepositManager';
 import { api } from '@/services/api';
 import { cn, formatCurrency, formatDateTime, PAYMENT_METHOD_LABELS } from '@/lib/utils';
+import { mergeCardMethods } from '@/lib/commission';
 import { CloseSessionDialog } from './CloseSessionDialog';
 import { MoveMoneySheet } from './MoveMoneySheet';
 import { KeyRows, Money } from './parts';
@@ -111,7 +112,7 @@ export function SessionCard({ session }: { session: CashSession }) {
             </Column>
             <Column className="border-t border-line sm:border-t-0" label={`Vendido · ${sm.totalTransactions} venta(s)`} value={formatCurrency(sm.totalSales)}>
               <KeyRows rows={[
-                ...Object.entries(sm.salesByMethod).map(([m, v]) => [PAYMENT_METHOD_LABELS[m] ?? m, <Money v={v} />] as [string, React.ReactNode]),
+                ...Object.entries(mergeCardMethods(sm.salesByMethod)).map(([m, v]) => [PAYMENT_METHOD_LABELS[m] ?? m, <Money v={v} />] as [string, React.ReactNode]),
                 refundTotal > 0 && ['Devoluciones (ya restadas)', <Money v={-refundTotal} sign />],
                 (sm.cardCommissions ?? 0) > 0 && ['Comisión tarjeta (aparte)', <Money v={sm.cardCommissions ?? 0} />],
               ]} />

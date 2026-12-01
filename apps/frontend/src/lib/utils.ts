@@ -132,8 +132,8 @@ export function debounce<T extends (...args: unknown[]) => unknown>(
 
 export const PAYMENT_METHOD_LABELS: Record<string, string> = {
   CASH: 'Efectivo',
-  DEBIT_CARD: 'Tarjeta Débito',
-  CREDIT_CARD: 'Tarjeta Crédito',
+  DEBIT_CARD: 'Tarjeta',
+  CREDIT_CARD: 'Tarjeta',
   TRANSFER: 'Transferencia',
   CREDIT: 'Crédito/Fiado',
   YAPE: 'Yape',

@@ -29,6 +29,8 @@ export interface SessionSummary {
     /** Lo devuelto por medio de pago; salesByMethod ya viene neto. */
     refundsByMethod?: Record<string, number>;
     commissionsByMethod?: Record<string, number>; cardCommissions?: number;
+    /** Tarjeta (débito + crédito): vendido, comisión y bruto que pasó por el POS. */
+    card?: { net: number; commission: number; gross: number };
     totalWithdrawals: number; totalDeposits: number; netCash: number;
     debtPayments: number; otherDeposits: number;
     purchasePayments: number; expensePayments: number; otherWithdrawals: number;
@@ -51,12 +53,12 @@ export interface SessionSale {
   _count: { items: number };
 }
 
-export interface TreasuryBalances { cash: number; yape: number; plin: number; total: number }
-export type TreasuryAccount = 'CASH' | 'YAPE' | 'PLIN';
+export interface TreasuryBalances { cash: number; yape: number; plin: number; card: number; total: number }
+export type TreasuryAccount = 'CASH' | 'YAPE' | 'PLIN' | 'CARD';
 
 export interface TreasuryMovementRow {
   id: string; type: 'DEPOSIT' | 'WITHDRAWAL'; account: string; amount: number;
-  balanceAfter: number; description: string; createdAt: string;
+  balanceAfter: number; description: string; createdAt: string; referenceType?: string | null;
   user: { firstName: string; lastName: string };
 }
 
@@ -82,10 +84,27 @@ export const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
   WATER: 'Agua', ELECTRICITY: 'Electricidad', RENT: 'Alquiler', TAXES: 'Impuestos (cuota SUNAT)', OTHER: 'Otro',
 };
 
-export const TREASURY_ACCOUNT_LABELS: Record<string, string> = { CASH: 'Efectivo', YAPE: 'Yape', PLIN: 'Plin' };
+export const TREASURY_ACCOUNT_LABELS: Record<string, string> = { CASH: 'Efectivo', YAPE: 'Yape', PLIN: 'Plin', CARD: 'POS / Tarjeta' };
 
 export const balanceOf = (b: Partial<TreasuryBalances> | undefined, acc: TreasuryAccount) =>
-  (acc === 'CASH' ? b?.cash : acc === 'YAPE' ? b?.yape : b?.plin) ?? 0;
+  (acc === 'CASH' ? b?.cash : acc === 'YAPE' ? b?.yape : acc === 'PLIN' ? b?.plin : b?.card) ?? 0;
 
 /** Diferencia casi cero (centavos de redondeo) cuenta como cuadre. */
 export const isZero = (n: number) => Math.abs(n) < 0.005;
+
+export interface CardSummary {
+  charged: number; commission: number; net: number; transfersIn: number; out: number; balance: number;
+}
+
+export interface CardBackfillItem {
+  kind: 'SESSION' | 'SALE' | 'DEBT'; id: string; date: string; label: string;
+  gross: number; commission: number; net: number; wrongCashMovementId?: string;
+}
+
+export interface CardBackfillPreview {
+  items: CardBackfillItem[];
+  totals: { count: number; gross: number; commission: number; net: number; fromCash: number };
+}
+
+/** Movimiento de comisión de tarjeta (Izipay se la queda). */
+export const isCommissionRef = (ref?: string | null) => ref === 'CARD_COMMISSION' || ref === 'CARD_COMMISSION_VOID';

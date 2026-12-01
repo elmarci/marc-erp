@@ -19,7 +19,7 @@ const METHOD_ALIASES: Array<[string, string]> = [
   ['yape', 'YAPE'], ['plin', 'PLIN'],
   ['transferencia', 'TRANSFER'],
   ['débito', 'DEBIT_CARD'], ['debito', 'DEBIT_CARD'],
-  ['crédito', 'CREDIT_CARD'], ['credito', 'CREDIT_CARD'],
+  ['crédito', 'DEBIT_CARD'], ['credito', 'DEBIT_CARD'], ['tarjeta', 'DEBIT_CARD'],
   ['fiado', 'CREDIT'], ['fiada', 'CREDIT'],
 ];
 

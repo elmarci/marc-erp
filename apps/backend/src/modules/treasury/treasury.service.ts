@@ -5,14 +5,25 @@ import {
   accrualDateFor, isValidRuc, limaPeriod, normalizeDocNumber, normalizeSeries,
 } from '../../utils/supplier-doc';
 
-export type TreasuryAccount = 'CASH' | 'YAPE' | 'PLIN';
+export type TreasuryAccount = 'CASH' | 'YAPE' | 'PLIN' | 'CARD';
+export const TREASURY_ACCOUNTS: TreasuryAccount[] = ['CASH', 'YAPE', 'PLIN', 'CARD'];
 
-// Los gastos/movimientos con un método distinto a Yape o Plin salen de la
-// cuenta de efectivo por defecto — solo esas dos billeteras tienen cuenta
-// propia dentro de Caja General.
+export const ACCOUNT_LABELS: Record<TreasuryAccount, string> = { CASH: 'Efectivo', YAPE: 'Yape', PLIN: 'Plin', CARD: 'POS / Tarjeta' };
+
+export const isCardPaymentMethod = (method?: string | null) => method === 'DEBIT_CARD' || method === 'CREDIT_CARD';
+
+// Cada método cae en su cuenta de Caja General: Yape, Plin y Tarjeta (débito
+// y crédito juntos = POS Izipay) tienen la suya; el resto (efectivo,
+// transferencia, otro) va a Efectivo.
 export function methodToAccount(method?: string): TreasuryAccount {
-  return method === 'YAPE' || method === 'PLIN' ? method : 'CASH';
+  if (method === 'YAPE' || method === 'PLIN') return method;
+  if (isCardPaymentMethod(method)) return 'CARD';
+  return 'CASH';
 }
+
+// Referencias de los movimientos de comisión de tarjeta (Izipay se la queda).
+export const CARD_COMMISSION_REF = 'CARD_COMMISSION';
+export const CARD_COMMISSION_VOID_REF = 'CARD_COMMISSION_VOID';
 
 export interface ExpenseDocFields {
   payeeName?: string | null;
@@ -94,10 +105,81 @@ export class TreasuryService {
   // Efectivo + Yape + Plin son cuentas independientes que suman al total del
   // negocio — nunca se mezclan entre sí (cada una tiene su propio kardex).
   async getBalances() {
-    const [cash, yape, plin] = await Promise.all([
-      this.getBalance('CASH'), this.getBalance('YAPE'), this.getBalance('PLIN'),
+    const [cash, yape, plin, card] = await Promise.all([
+      this.getBalance('CASH'), this.getBalance('YAPE'), this.getBalance('PLIN'), this.getBalance('CARD'),
     ]);
-    return { cash, yape, plin, total: cash + yape + plin };
+    return { cash, yape, plin, card, total: Math.round((cash + yape + plin + card) * 100) / 100 };
+  }
+
+  /* ── POS / Tarjeta ────────────────────────────────────────────────────────
+   * Un cobro con tarjeta entra BRUTO (lo que pagó el cliente, venta +
+   * comisión) y en el mismo instante sale la comisión que se queda Izipay.
+   * Así el saldo de la cuenta es solo lo del negocio y la comisión se ve
+   * aparte, línea por línea. */
+  async recordCardChargeInTx(
+    tx: Prisma.TransactionClient,
+    input: {
+      gross: number; commission: number; description: string; userId: string;
+      referenceType: string; referenceId?: string; at?: Date;
+    },
+  ) {
+    const at = input.at;
+    const gross = Math.round(input.gross * 100) / 100;
+    const commission = Math.round(input.commission * 100) / 100;
+    if (gross > 0) {
+      await this.recordMovement(tx, 'DEPOSIT', gross, input.description, input.userId, input.referenceType, input.referenceId, 'CARD', at);
+    }
+    if (commission > 0) {
+      await this.recordMovement(
+        tx, 'WITHDRAWAL', commission, `Comisión Izipay — ${input.description}`, input.userId, CARD_COMMISSION_REF, input.referenceId, 'CARD',
+        at ? new Date(at.getTime() + 1) : undefined,
+      );
+    }
+  }
+
+  // Recalcula saldo antes/después de toda una cuenta en orden de fecha. Se
+  // usa al cargar movimientos con fecha pasada (corrección retroactiva).
+  async rebuildBalancesInTx(tx: Prisma.TransactionClient, account: TreasuryAccount) {
+    const rows = await tx.treasuryMovement.findMany({
+      where: { account }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, type: true, amount: true, balanceBefore: true, balanceAfter: true },
+    });
+    let bal = 0;
+    for (const r of rows) {
+      const before = bal;
+      bal = Math.round((r.type === 'DEPOSIT' ? bal + Number(r.amount) : bal - Number(r.amount)) * 100) / 100;
+      if (Number(r.balanceBefore) !== before || Number(r.balanceAfter) !== bal) {
+        await tx.treasuryMovement.update({ where: { id: r.id }, data: { balanceBefore: before, balanceAfter: bal } });
+      }
+    }
+    return bal;
+  }
+
+  // Resumen de la cuenta POS / Tarjeta en un rango: lo cobrado, la comisión,
+  // lo que es del negocio y lo que salió (traspasos, pagos con tarjeta).
+  async getCardSummary(dateFrom?: Date, dateTo?: Date) {
+    const createdAt = dateFrom || dateTo ? { ...(dateFrom ? { gte: dateFrom } : {}), ...(dateTo ? { lte: dateTo } : {}) } : undefined;
+    const rows = await prisma.treasuryMovement.groupBy({
+      by: ['type', 'referenceType'],
+      where: { account: 'CARD', ...(createdAt ? { createdAt } : {}) },
+      _sum: { amount: true },
+      _count: { _all: true },
+    });
+    const sum = (pred: (r: (typeof rows)[number]) => boolean) =>
+      Math.round(rows.filter(pred).reduce((s, r) => s + Number(r._sum.amount ?? 0), 0) * 100) / 100;
+    const isCommission = (r: (typeof rows)[number]) => r.referenceType === CARD_COMMISSION_REF || r.referenceType === CARD_COMMISSION_VOID_REF;
+    // Cobros anulados (fiado registrado por error) restan de lo cobrado.
+    const isVoid = (r: (typeof rows)[number]) => r.referenceType === 'DEBT_PAYMENT_VOID';
+    const charged = Math.round((sum((r) => r.type === 'DEPOSIT' && r.referenceType !== CARD_COMMISSION_VOID_REF && r.referenceType !== 'TRANSFER')
+      - sum((r) => r.type === 'WITHDRAWAL' && isVoid(r))) * 100) / 100;
+    const commission = Math.round((sum((r) => r.type === 'WITHDRAWAL' && r.referenceType === CARD_COMMISSION_REF)
+      - sum((r) => r.type === 'DEPOSIT' && r.referenceType === CARD_COMMISSION_VOID_REF)) * 100) / 100;
+    const transfersIn = sum((r) => r.type === 'DEPOSIT' && r.referenceType === 'TRANSFER');
+    const out = sum((r) => r.type === 'WITHDRAWAL' && !isCommission(r) && !isVoid(r));
+    return {
+      charged, commission, net: Math.round((charged - commission) * 100) / 100,
+      transfersIn, out, balance: await this.getBalance('CARD'),
+    };
   }
 
   // Movimiento genérico del fondo general — siempre dentro de una transacción
@@ -112,12 +194,18 @@ export class TreasuryService {
     referenceType: string,
     referenceId?: string,
     account: TreasuryAccount = 'CASH',
+    // Solo para la corrección retroactiva: el movimiento queda con su fecha
+    // real y luego se recalculan los saldos de la cuenta (rebuildBalancesInTx).
+    at?: Date,
   ) {
     const last = await tx.treasuryMovement.findFirst({ where: { account }, orderBy: { createdAt: 'desc' } });
     const balanceBefore = last ? Number(last.balanceAfter) : 0;
-    const balanceAfter = type === 'DEPOSIT' ? balanceBefore + amount : balanceBefore - amount;
+    const balanceAfter = Math.round((type === 'DEPOSIT' ? balanceBefore + amount : balanceBefore - amount) * 100) / 100;
     return tx.treasuryMovement.create({
-      data: { type, account, amount, balanceBefore, balanceAfter, description, userId, referenceType, referenceId },
+      data: {
+        type, account, amount, balanceBefore, balanceAfter, description, userId, referenceType, referenceId,
+        ...(at ? { createdAt: at } : {}),
+      },
     });
   }
 
@@ -273,9 +361,10 @@ export class TreasuryService {
         },
       });
 
+      const label = (a: TreasuryAccount) => ACCOUNT_LABELS[a] ?? a;
       const description = input.notes
-        ? `Traspaso ${input.fromAccount} → ${input.toAccount}: ${input.notes}`
-        : `Traspaso ${input.fromAccount} → ${input.toAccount}`;
+        ? `Traspaso ${label(input.fromAccount)} → ${label(input.toAccount)}: ${input.notes}`
+        : `Traspaso ${label(input.fromAccount)} → ${label(input.toAccount)}`;
 
       await this.recordMovement(tx, 'WITHDRAWAL', input.amount, description, input.userId, 'TRANSFER', transfer.id, input.fromAccount);
       await this.recordMovement(tx, 'DEPOSIT', input.amount, description, input.userId, 'TRANSFER', transfer.id, input.toAccount);

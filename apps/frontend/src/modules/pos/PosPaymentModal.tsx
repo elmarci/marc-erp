@@ -22,8 +22,8 @@ const PAYMENT_METHODS = [
   { method: 'CASH', icon: DollarSign, label: 'Efectivo', shortcut: '1' },
   { method: 'YAPE', icon: Smartphone, label: 'Yape', shortcut: '2' },
   { method: 'PLIN', icon: Smartphone, label: 'Plin', shortcut: '3' },
-  { method: 'DEBIT_CARD', icon: CreditCard, label: 'Tarjeta Débito', shortcut: '4' },
-  { method: 'CREDIT_CARD', icon: CreditCard, label: 'Tarjeta Crédito', shortcut: '5' },
+  // Débito y crédito juntos: mismo POS Izipay y misma comisión (dueño, 2026-12-01).
+  { method: 'DEBIT_CARD', icon: CreditCard, label: 'Tarjeta', shortcut: '4' },
   { method: 'TRANSFER', icon: DollarSign, label: 'Transferencia', shortcut: '6' },
   { method: 'CREDIT', icon: DollarSign, label: 'Fiado', shortcut: '7' },
 ];

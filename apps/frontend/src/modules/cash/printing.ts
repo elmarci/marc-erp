@@ -1,4 +1,5 @@
 import { PAYMENT_METHOD_LABELS } from '@/lib/utils';
+import { mergeCardMethods } from '@/lib/commission';
 import { printThermalHtml } from '@/lib/printThermal';
 import type { DigitalReconciliation, SessionSummary } from './types';
 
@@ -20,13 +21,15 @@ export function printArqueo(summary: SessionSummary, reconciliations: DigitalRec
   ${s.closedAt ? `<div class="row"><span>Cierre:</span><span>${new Date(s.closedAt).toLocaleString('es-PE')}</span></div>` : ''}
   <div class="line"></div>
   <div class="row"><span>Monto inicial:</span><span>S/ ${Number(s.openingAmount).toFixed(2)}</span></div>
-  ${Object.entries(sm.salesByMethod).map(([m, v]) =>
+  ${Object.entries(mergeCardMethods(sm.salesByMethod)).map(([m, v]) =>
     `<div class="row"><span>Ventas ${PAYMENT_METHOD_LABELS[m] ?? m}:</span><span>S/ ${Number(v).toFixed(2)}</span></div>`
   ).join('')}
   ${Object.entries(sm.refundsByMethod ?? {}).filter(([, v]) => Number(v) > 0).map(([m, v]) =>
     `<div class="row"><span>Devoluciones ${PAYMENT_METHOD_LABELS[m] ?? m} (ya restadas):</span><span>S/ ${Number(v).toFixed(2)}</span></div>`
   ).join('')}
   ${(sm.cardCommissions ?? 0) > 0 ? `<div class="row"><span>Comisión tarjeta cobrada:</span><span>S/ ${Number(sm.cardCommissions).toFixed(2)}</span></div>` : ''}
+  ${(sm.card?.gross ?? 0) > 0 ? `<div class="row"><span>Pasó por el POS:</span><span>S/ ${sm.card!.gross.toFixed(2)}</span></div>
+  <div class="row"><span>Tarjeta a tu cuenta (sin comisión):</span><span>S/ ${sm.card!.net.toFixed(2)}</span></div>` : ''}
   ${sm.debtPayments > 0 ? `<div class="row"><span>Cobro de cuentas:</span><span>+S/ ${sm.debtPayments.toFixed(2)}</span></div>` : ''}
   ${sm.otherDeposits > 0 ? `<div class="row"><span>Otros depósitos:</span><span>+S/ ${sm.otherDeposits.toFixed(2)}</span></div>` : ''}
   ${sm.purchasePayments > 0 ? `<div class="row"><span>Pago a proveedores:</span><span>-S/ ${sm.purchasePayments.toFixed(2)}</span></div>` : ''}
