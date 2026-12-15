@@ -80,8 +80,10 @@ export class AuthController {
   async changePassword(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { body } = changePasswordSchema.parse({ body: req.body });
-      await authService.changePassword(req.user!.sub, body);
-      res.json({ success: true, message: 'Contraseña actualizada correctamente.' });
+      const tokens = await authService.changePassword(
+        req.user!.sub, body, req.ip ?? 'unknown', req.headers['user-agent'] ?? 'unknown',
+      );
+      res.json({ success: true, data: tokens, message: 'Contraseña actualizada correctamente.' });
     } catch (err) {
       next(err);
     }

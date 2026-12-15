@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { AuthShell } from './AuthShell';
 import { api, getErrorMessage } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
+import { rememberPassword } from '@/lib/rememberPassword';
 
 const schema = z.object({
   login: z.string().min(1, 'Usuario o correo requerido'),
@@ -51,6 +52,7 @@ export function LoginPage() {
     try {
       const response = await api.post<LoginResponse>('/auth/login', data);
       const { accessToken, refreshToken, user } = response.data.data;
+      rememberPassword(data.login.trim(), data.password, `${user.firstName} ${user.lastName}`.trim());
       setAuth(user, accessToken, refreshToken);
       toast.success(`Bienvenido, ${user.firstName}!`);
 
@@ -76,6 +78,12 @@ export function LoginPage() {
             <User className={icon} />
             <input
               {...register('login')}
+              id="login"
+              type="text"
+              inputMode="email"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               placeholder="Tu usuario o correo"
               autoComplete="username"
               autoFocus
@@ -90,6 +98,7 @@ export function LoginPage() {
             <Lock className={icon} />
             <input
               {...register('password')}
+              id="password"
               type={showPassword ? 'text' : 'password'}
               placeholder="••••••••"
               autoComplete="current-password"

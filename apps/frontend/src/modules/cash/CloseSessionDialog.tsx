@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Btn, Check, Field, Modal, fieldCls, tableCls } from '@/components/erp';
 import { api, getErrorMessage } from '@/services/api';
+import { useFormDraft } from '@/hooks/useFormDraft';
 import { cn, formatCurrency } from '@/lib/utils';
 import { printArqueo } from './printing';
 import { Diff, KeyRows, Money } from './parts';
@@ -21,6 +22,15 @@ export function CloseSessionDialog({ sessionId, summary, onClose, onClosed }: {
   const [card, setCard] = useState('');
   const [notes, setNotes] = useState('');
   const [toTreasury, setToTreasury] = useState(true);
+  // Borrador del conteo: si se recarga la página o se cierra la pestaña a medio
+  // contar, al volver a abrir el cierre de ESTA caja los montos siguen ahí.
+  const draft = useFormDraft({
+    name: `cash-close:${sessionId}`,
+    label: 'el conteo de caja que estabas haciendo',
+    data: { cash, yape, plin, card, notes, toTreasury },
+    isEmpty: (d) => !d.cash && !d.yape && !d.plin && !d.card && !d.notes,
+    restore: (d) => { setCash(d.cash); setYape(d.yape); setPlin(d.plin); setCard(d.card); setNotes(d.notes); setToTreasury(d.toTreasury); },
+  });
 
   const sm = summary.summary;
   const expected = Number(sm.netCash);
@@ -54,6 +64,7 @@ export function CloseSessionDialog({ sessionId, summary, onClose, onClosed }: {
       const closed = res.data.data;
       ['cash-registers', 'cash-sessions', 'treasury-balance', 'treasury-movements']
         .forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
+      draft.clear();
       toast.success('Caja cerrada correctamente.');
       printArqueo(
         { ...summary, session: { ...summary.session, closingAmount: counted, difference: diff, closedAt: new Date().toISOString() } },
