@@ -7,6 +7,7 @@ import { useOfflineSync } from '@/hooks/useOfflineSync';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { LoginPage } from '@/modules/auth/LoginPage';
 import { ChangePasswordPage } from '@/modules/auth/ChangePasswordPage';
+import { ReauthDialog } from '@/modules/auth/ReauthDialog';
 
 // Cada pantalla se descarga al abrirla (antes todo el ERP era un solo archivo
 // de 1,2 MB). El service worker igual las guarda todas para usar sin internet.
@@ -47,7 +48,7 @@ function PageLoading() {
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   if (!isAuthenticated) return <Navigate to="/login" replace />;
-  return <>{children}</>;
+  return <>{children}<ReauthDialog /></>;
 }
 
 function RequirePasswordChange({ children }: { children: React.ReactNode }) {

@@ -17,10 +17,15 @@ interface AuthState {
   accessToken: string | null;
   refreshToken: string | null;
   isAuthenticated: boolean;
+  // La sesión venció de verdad (el servidor rechazó la renovación). El usuario
+  // sigue "dentro": la pantalla en la que estaba no se desmonta y se le muestra
+  // una ventana para volver a ingresar su contraseña (ver ReauthDialog).
+  sessionExpired: boolean;
 
   setAuth: (user: AuthUser, accessToken: string, refreshToken: string) => void;
   setTokens: (accessToken: string, refreshToken: string) => void;
   setUser: (user: AuthUser) => void;
+  markSessionExpired: () => void;
   logout: () => void;
   hasRole: (...roles: string[]) => boolean;
   hasMinRole: (minRole: string) => boolean;
@@ -41,13 +46,19 @@ export const useAuthStore = create<AuthState>()(
       accessToken: null,
       refreshToken: null,
       isAuthenticated: false,
+      sessionExpired: false,
 
       setAuth: (user, accessToken, refreshToken) => {
-        set({ user, accessToken, refreshToken, isAuthenticated: true });
+        set({ user, accessToken, refreshToken, isAuthenticated: true, sessionExpired: false });
       },
 
       setTokens: (accessToken, refreshToken) => {
-        set({ accessToken, refreshToken });
+        set({ accessToken, refreshToken, sessionExpired: false });
+      },
+
+      markSessionExpired: () => {
+        if (!get().isAuthenticated) return;
+        set({ accessToken: null, refreshToken: null, sessionExpired: true });
       },
 
       setUser: (user) => {
@@ -55,7 +66,7 @@ export const useAuthStore = create<AuthState>()(
       },
 
       logout: () => {
-        set({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false });
+        set({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false, sessionExpired: false });
       },
 
       hasRole: (...roles) => {
@@ -77,7 +88,18 @@ export const useAuthStore = create<AuthState>()(
         accessToken: state.accessToken,
         refreshToken: state.refreshToken,
         isAuthenticated: state.isAuthenticated,
+        sessionExpired: state.sessionExpired,
       }),
     },
   ),
 );
+
+// Varias pestañas del ERP comparten la sesión: cuando una renueva el token, cierra
+// sesión o vuelve a entrar, las demás leen el cambio al instante. Sin esto, una
+// pestaña seguía con un token ya reemplazado, el servidor lo rechazaba y esa
+// pestaña borraba la sesión de todas.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'erp-auth') void useAuthStore.persist.rehydrate();
+  });
+}
