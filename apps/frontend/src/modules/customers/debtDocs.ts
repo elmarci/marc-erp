@@ -25,14 +25,14 @@ export interface Statement {
   totals: { credit: number; paidOnCredit: number; outstanding: number; storedBalance: number };
 }
 
-interface Biz {
+export interface Biz {
   name: string; ruc: string; address: string; phone: string; logoUrl: string;
   payMethods: string[];
   /** Igual que payMethods pero corto, para que no se parta en el celular. */
   waPayMethods: string[];
 }
 
-async function loadBiz(): Promise<Biz> {
+export async function loadBiz(): Promise<Biz> {
   let rows: Array<{ key: string; value: string }> = [];
   try { rows = (await api.get<{ data: Array<{ key: string; value: string }> }>('/settings')).data.data; } catch { /* nombre genérico */ }
   const get = (k: string, d = '') => rows.find((s) => s.key === k)?.value || d;
@@ -48,11 +48,11 @@ async function loadBiz(): Promise<Biz> {
   };
 }
 
-const money = (n: number) => `S/ ${n.toFixed(2)}`;
+export const money = (n: number) => `S/ ${n.toFixed(2)}`;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
-const dShort = (iso: string) => new Date(iso).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: '2-digit' });
-const dTime = (iso: string) => new Date(iso).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const qty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, ''));
+export const dShort = (iso: string) => new Date(iso).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+export const dTime = (iso: string) => new Date(iso).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+export const qty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, ''));
 export const methodLabel = (m: string) => (m === 'MIXED' ? 'Mixto' : DEBT_METHOD_LABELS[m] ?? m);
 
 /* ─── Estado de cuenta: ticketera ──────────────────────────────────────── */
@@ -268,7 +268,8 @@ export async function statementWhatsAppText(st: Statement) {
     count ? `${count} ${count === 1 ? 'compra pendiente' : 'compras pendientes'}` : 'Sin deuda pendiente',
     ...(count ? ['', waTable(saleRows, st.totals.outstanding)] : []),
     ...(st.payments.length ? ['', '*Abonos recibidos* (ya descontados)', waTable(st.payments.map((p) => ({ label: `${dDay(p.paidAt)} ${methodLabel(p.method)}`, amount: p.amount })))] : []),
-    ...(count ? ['', '*Puede pagar con:*', ...biz.waPayMethods.map((m) => `- ${m}`), '', 'Puede pagar todo o una parte.'] : []),
+    ...(count ? ['', '*Puede pagar con:*', ...biz.waPayMethods.map((m) => `- ${m}`)] : []),
+    '',
     '¡Gracias por su preferencia!',
   ];
   return lines.join('\n');

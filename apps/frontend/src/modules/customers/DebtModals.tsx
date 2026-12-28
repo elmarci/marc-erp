@@ -11,8 +11,9 @@ import { cardCommission, isCardMethod, DEFAULT_CARD_COMMISSION_PERCENT } from '@
 import { usePosStore } from '@/stores/posStore';
 import {
   methodLabel, openWhatsApp, printDebtReceiptThermal, printStatementA4, printStatementThermal, receiptWhatsAppText,
-  statementWhatsAppText, type DebtPaymentGroup, type Statement, type StatementSale,
+  type DebtPaymentGroup, type Statement, type StatementSale,
 } from './debtDocs';
+import { prepareStatementMessage, sendStatementWhatsApp } from './statementPdf';
 import { PAYMENT_METHODS_OPTS, fullName, type Customer } from './types';
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -85,6 +86,13 @@ function SaleDebtRow({ s, expanded, onToggle }: { s: StatementSale; expanded?: b
 /* ─── Estado de cuenta ──────────────────────────────────────────────────── */
 export function StatementModal({ customer, onClose, onCollect }: { customer: Customer; onClose: () => void; onCollect: () => void }) {
   const { data: st, isLoading } = useStatement(customer.id);
+  // Se arma apenas carga la cuenta: el celular solo deja compartir un archivo
+  // si el menú se abre enseguida después del toque.
+  const { data: message } = useQuery({
+    queryKey: ['customer-statement-pdf', customer.id, st?.generatedAt],
+    queryFn: () => prepareStatementMessage(st!),
+    enabled: !!st, staleTime: Infinity, gcTime: 0, retry: false,
+  });
   const [withItems, setWithItems] = useState(true);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -94,10 +102,16 @@ export function StatementModal({ customer, onClose, onCollect }: { customer: Cus
     try { await fn(); } catch (e) { toast.error(getErrorMessage(e)); } finally { setBusy(null); }
   };
 
+  const sendWhatsApp = async (statement: Statement) => {
+    const how = await sendStatementWhatsApp(customer.phone, message ?? await prepareStatementMessage(statement));
+    if (how === 'downloaded') toast.success('PDF descargado. Arrástralo al chat de WhatsApp para adjuntarlo.', { duration: 10000 });
+    if (how === 'shared') toast.success('Si el mensaje no salió junto al PDF, pégalo en el chat: ya está copiado.', { duration: 8000 });
+  };
+
   return (
     <Modal open onOpenChange={(o) => !o && onClose()} size="md" title="Estado de cuenta" description={`${fullName(customer)} · solo informa, no cobra`}
       footer={<>
-        <Btn onClick={() => st && run('wa', async () => openWhatsApp(customer.phone, await statementWhatsAppText(st)))} disabled={!st} loading={busy === 'wa'}>
+        <Btn onClick={() => st && run('wa', () => sendWhatsApp(st))} disabled={!st} loading={busy === 'wa'}>
           <MessageCircle />WhatsApp
         </Btn>
         <Btn onClick={() => st && run('a4', () => printStatementA4(st, withItems))} disabled={!st} loading={busy === 'a4'}><FileText />A4 / PDF</Btn>
@@ -141,7 +155,7 @@ export function StatementModal({ customer, onClose, onCollect }: { customer: Cus
               ))}
             </div>
           )}
-          <p className="text-meta text-ink-muted">A4 / PDF abre el diálogo de impresión: elige la impresora o "Guardar como PDF" para enviarlo como archivo.</p>
+          <p className="text-meta text-ink-muted">WhatsApp lleva el mensaje y un PDF con todo el detalle. En el celular eliges el chat del cliente; en la PC el PDF se descarga y lo arrastras al chat.</p>
         </div>
       )}
     </Modal>
