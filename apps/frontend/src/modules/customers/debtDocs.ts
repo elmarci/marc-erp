@@ -25,30 +25,34 @@ export interface Statement {
   totals: { credit: number; paidOnCredit: number; outstanding: number; storedBalance: number };
 }
 
-interface Biz {
+export interface Biz {
   name: string; ruc: string; address: string; phone: string; logoUrl: string;
   payMethods: string[];
+  /** Igual que payMethods pero corto, para que no se parta en el celular. */
+  waPayMethods: string[];
 }
 
-async function loadBiz(): Promise<Biz> {
+export async function loadBiz(): Promise<Biz> {
   let rows: Array<{ key: string; value: string }> = [];
   try { rows = (await api.get<{ data: Array<{ key: string; value: string }> }>('/settings')).data.data; } catch { /* nombre genérico */ }
   const get = (k: string, d = '') => rows.find((s) => s.key === k)?.value || d;
   const pct = Number(get('card_commission_percent', '3.5')) || 0;
   const methods = get('debt_payment_methods', 'Efectivo').split('|').map((s) => s.trim()).filter(Boolean);
+  const waMethods = pct > 0 ? [...methods, `Tarjeta (+${pct}% de comisión)`] : methods;
   if (pct > 0) methods.push(`Tarjeta crédito/débito: comisión +${pct}% del total`);
   return {
     name: get('business_name', 'Minimarket'), ruc: get('business_ruc'), address: get('business_address'), phone: get('business_phone'),
     logoUrl: get('business_logo_url'),
     payMethods: methods,
+    waPayMethods: waMethods,
   };
 }
 
-const money = (n: number) => `S/ ${n.toFixed(2)}`;
+export const money = (n: number) => `S/ ${n.toFixed(2)}`;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
-const dShort = (iso: string) => new Date(iso).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: '2-digit' });
-const dTime = (iso: string) => new Date(iso).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const qty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, ''));
+export const dShort = (iso: string) => new Date(iso).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+export const dTime = (iso: string) => new Date(iso).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+export const qty = (q: number) => (Number.isInteger(q) ? String(q) : q.toFixed(3).replace(/0+$/, ''));
 export const methodLabel = (m: string) => (m === 'MIXED' ? 'Mixto' : DEBT_METHOD_LABELS[m] ?? m);
 
 /* ─── Estado de cuenta: ticketera ──────────────────────────────────────── */
@@ -227,20 +231,46 @@ export function openWhatsApp(phone: string | null | undefined, text: string) {
   window.open(`https://wa.me/${to}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
 }
 
+const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'set', 'oct', 'nov', 'dic'];
+/** "18 dic"; si es de otro año, "18 dic 25". */
+const dDay = (iso: string) => {
+  const d = new Date(iso);
+  const year = d.getFullYear() === new Date().getFullYear() ? '' : ` ${String(d.getFullYear()).slice(2)}`;
+  return `${String(d.getDate()).padStart(2, '0')} ${MONTHS[d.getMonth()]}${year}`;
+};
+
+/** Tabla angosta en letra monoespaciada (```): WhatsApp solo alinea columnas así. */
+function waTable(rows: Array<{ label: string; amount: number }>, total?: number) {
+  const all = [{ label: 'Fecha', value: 'S/' }, ...rows.map((r) => ({ label: r.label, value: r.amount.toFixed(2) }))];
+  if (total !== undefined) all.push({ label: 'TOTAL', value: total.toFixed(2) });
+  const left = Math.max(...all.map((r) => r.label.length)) + 2;
+  const right = Math.max(8, ...all.map((r) => r.value.length));
+  const lines = all.map((r) => r.label.padEnd(left) + r.value.padStart(right));
+  if (total !== undefined) lines.splice(-1, 0, '-'.repeat(left + right));
+  return '```' + lines.join('\n') + '```';
+}
+
+// Sin emojis a propósito: wa.me los daña al abrir WhatsApp de escritorio.
 export async function statementWhatsAppText(st: Statement) {
   const biz = await loadBiz();
+  const count = st.sales.length;
+  // La fecha sale una sola vez por día, así se ve qué compras van juntas.
+  const days = st.sales.map((s) => dDay(s.createdAt));
+  const saleRows = st.sales.map((s, i) => ({ label: days[i] === days[i - 1] ? '' : days[i], amount: s.outstanding }));
   const lines = [
-    `*${biz.name} — Estado de cuenta*`,
-    `Cliente: ${st.customer.name}`,
-    `Al ${dTime(st.generatedAt)}`,
+    '*ESTADO DE CUENTA*',
+    biz.name.trim() || 'Minimarket Marc',
     '',
-    ...st.sales.map((s) => `• ${dShort(s.createdAt)} ${s.saleNumber}: debe ${money(s.outstanding)}${s.creditAmount < s.totalAmount - 0.009 ? ` (venta ${money(s.totalAmount)}, fiado ${money(s.creditAmount)})` : ''}`),
-    ...(st.payments.length ? ['', 'Abonos recibidos:', ...st.payments.map((p) => `• ${dShort(p.paidAt)} ${methodLabel(p.method)}: ${money(p.amount)}`)] : []),
+    `Cliente: *${st.customer.name.trim()}*`,
+    `Fecha: ${new Date(st.generatedAt).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' })}`,
     '',
     `*Total a pagar: ${money(st.totals.outstanding)}*`,
+    count ? `${count} ${count === 1 ? 'compra pendiente' : 'compras pendientes'}` : 'Sin deuda pendiente',
+    ...(count ? ['', waTable(saleRows, st.totals.outstanding)] : []),
+    ...(st.payments.length ? ['', '*Abonos recibidos* (ya descontados)', waTable(st.payments.map((p) => ({ label: `${dDay(p.paidAt)} ${methodLabel(p.method)}`, amount: p.amount })))] : []),
+    ...(count ? ['', '*Puede pagar con:*', ...biz.waPayMethods.map((m) => `- ${m}`)] : []),
     '',
-    'Puede pagar con:',
-    ...biz.payMethods.map((m) => `- ${m}`),
+    '¡Gracias por su preferencia!',
   ];
   return lines.join('\n');
 }
