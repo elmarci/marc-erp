@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { AuthShell } from './AuthShell';
 import { api, getErrorMessage } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
+import { rememberPassword } from '@/lib/rememberPassword';
 
 const schema = z.object({
   currentPassword: z.string().min(1, 'Contraseña actual requerida'),
@@ -27,7 +28,7 @@ type FormData = z.infer<typeof schema>;
 
 export function ChangePasswordPage() {
   const navigate = useNavigate();
-  const { setUser, user, logout, refreshToken } = useAuthStore();
+  const { setUser, setTokens, user, logout, refreshToken } = useAuthStore();
   const [loading, setLoading] = useState(false);
 
   const { register, handleSubmit, formState: { errors } } = useForm<FormData>({
@@ -37,8 +38,14 @@ export function ChangePasswordPage() {
   const onSubmit = async (data: FormData) => {
     setLoading(true);
     try {
-      await api.post('/auth/change-password', data);
-      if (user) setUser({ ...user, mustChangePassword: false });
+      const res = await api.post<{ data?: { accessToken: string; refreshToken: string } }>('/auth/change-password', data);
+      // El servidor cierra las sesiones de otros equipos y entrega una nueva
+      // para este; sin guardarla, el usuario era expulsado minutos después.
+      if (res.data.data?.accessToken) setTokens(res.data.data.accessToken, res.data.data.refreshToken);
+      if (user) {
+        setUser({ ...user, mustChangePassword: false });
+        rememberPassword(user.username, data.newPassword, `${user.firstName} ${user.lastName}`.trim());
+      }
       toast.success('Contraseña actualizada correctamente.');
       navigate('/dashboard');
     } catch (err) {
@@ -70,6 +77,9 @@ export function ChangePasswordPage() {
   return (
     <AuthShell title="Cambio de contraseña" subtitle="Por seguridad, debe cambiar su contraseña antes de continuar.">
       <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
+        {/* Usuario oculto: le indica al navegador de quién es la contraseña nueva
+            para que actualice la guardada en vez de quedarse con la temporal. */}
+        <input type="text" name="username" autoComplete="username" value={user?.username ?? ''} readOnly hidden />
         {fields.map(([key, label, auto]) => (
           <Field key={key} label={label} error={errors[key]?.message}>
             <input {...register(key)} type="password" autoComplete={auto} aria-invalid={!!errors[key]}

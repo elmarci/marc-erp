@@ -1,4 +1,5 @@
 import bcrypt from 'bcrypt';
+import { createHash } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
 import { prisma } from '../../database/client';
@@ -15,6 +16,14 @@ import type { LoginInput, ChangePasswordInput } from './auth.schemas';
 
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_DURATION_MINUTES = 30;
+
+// Al renovar, el refresh token anterior queda revocado. Si dos pestañas (o un
+// reintento tras perder la respuesta por mala señal) llegan con ese mismo token
+// pocos segundos después, se acepta igual durante esta ventana en vez de echar
+// al usuario. Solo aplica a tokens revocados por rotación, nunca por logout ni
+// por cambio de contraseña (esos no dejan la marca en Redis).
+const ROTATION_GRACE_SECONDS = 60;
+const rotatedKey = (token: string) => `auth:rotated:${createHash('sha256').update(token).digest('hex')}`;
 
 export class AuthService {
   async login(input: LoginInput, ipAddress: string, userAgent: string) {
@@ -176,8 +185,14 @@ export class AuthService {
       include: { user: true },
     });
 
-    if (!session || session.revokedAt || session.expiresAt < new Date()) {
+    if (!session || session.expiresAt < new Date()) {
       throw new AuthenticationError('Sesión inválida. Inicie sesión nuevamente.');
+    }
+    if (session.revokedAt) {
+      const recentlyRotated = await redis.get(rotatedKey(refreshToken)).catch(() => null);
+      if (!recentlyRotated) {
+        throw new AuthenticationError('Sesión inválida. Inicie sesión nuevamente.');
+      }
     }
 
     if (session.user.status !== 'ACTIVE') {
@@ -192,10 +207,11 @@ export class AuthService {
       sessionId: newSessionId,
     });
 
-    // Rotar refresh token
+    // Rotar refresh token (si ya estaba revocado por una rotación reciente,
+    // solo se emite uno nuevo y no se toca la fecha de revocación).
     await prisma.$transaction([
-      prisma.userSession.update({
-        where: { id: session.id },
+      prisma.userSession.updateMany({
+        where: { id: session.id, revokedAt: null },
         data: { revokedAt: new Date() },
       }),
       prisma.userSession.create({
@@ -208,6 +224,10 @@ export class AuthService {
         },
       }),
     ]);
+
+    if (!session.revokedAt) {
+      await redis.setex(rotatedKey(refreshToken), ROTATION_GRACE_SECONDS, '1').catch(() => undefined);
+    }
 
     return { accessToken, refreshToken: newRefreshToken };
   }
@@ -222,7 +242,7 @@ export class AuthService {
     await redis.setex(`blacklist:${refreshToken}`, 60 * 60 * 24 * 7, '1');
   }
 
-  async changePassword(userId: string, input: ChangePasswordInput) {
+  async changePassword(userId: string, input: ChangePasswordInput, ipAddress: string, userAgent: string) {
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundError('Usuario');
 
@@ -241,11 +261,24 @@ export class AuthService {
       data: { passwordHash: hash, mustChangePassword: false },
     });
 
-    // Invalidar todas las sesiones excepto la actual
+    // Cierra las sesiones de los otros equipos y abre una nueva para este, así
+    // quien cambió su contraseña no es expulsado minutos después.
     await prisma.userSession.updateMany({
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+
+    const tokens = this.generateTokens({ sub: user.id, email: user.email, role: user.role, sessionId: uuidv4() });
+    await prisma.userSession.create({
+      data: {
+        userId: user.id,
+        refreshToken: tokens.refreshToken,
+        ipAddress,
+        userAgent,
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      },
+    });
+    return tokens;
   }
 
   private generateTokens(payload: JwtPayload) {

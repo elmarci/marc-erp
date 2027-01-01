@@ -9,7 +9,8 @@ import { notifyMarginAlerts, type MarginAlert } from '@/lib/marginAlerts';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { SupplierDocFields, emptyDoc, docPayload, docProblem, type SupplierDoc } from './SupplierDocuments';
 import { PaymentLeg, PaymentLegsEditor, PaymentStatusPicker, legsMatch } from './payment';
-import { Btn, Field, Modal, Panel, Segmented, Toggle, fieldCls } from '@/components/erp';
+import { Btn, Field, Modal, Panel, Segmented, Toggle, fieldCls, useConfirm } from '@/components/erp';
+import { useFormDraft } from '@/hooks/useFormDraft';
 import { OrderDetail, Payer, Product, Supplier, SupplierCatalogItem } from './types';
 import { DirectLineRow, ScanModePicker, SupplierCatalogPicker, scanUnits, useBarcodeScan, useLineFocus, useScanMode, type DirectLine } from './purchaseLines';
 
@@ -40,6 +41,33 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
   const [showNewPayer, setShowNewPayer] = useState(false);
   const [newPayerName, setNewPayerName] = useState('');
   const [newPayerPhone, setNewPayerPhone] = useState('');
+
+  // Borrador: si se cierra la pestaña o se recarga, la compra a medio registrar
+  // se recupera al volver a abrir esta ventana.
+  const draft = useFormDraft({
+    name: 'purchase-register',
+    label: 'tu compra sin terminar',
+    data: { supplierId, doc, date, notes, lines, payment, includeTax, hasPerception, perceptionInput, payerMode, payerId, payerAmountInput },
+    isEmpty: (d) => !d.supplierId && d.lines.length === 0,
+    restore: (d) => {
+      setSupplierId(d.supplierId); setDoc({ ...emptyDoc, ...d.doc }); setDate(d.date); setNotes(d.notes);
+      setLines(d.lines); setPayment(d.payment); setIncludeTax(d.includeTax); setHasPerception(d.hasPerception);
+      setPerceptionInput(d.perceptionInput); setPayerMode(d.payerMode); setPayerId(d.payerId); setPayerAmountInput(d.payerAmountInput);
+    },
+  });
+  const confirm = useConfirm();
+  const handleCancel = async () => {
+    if (lines.length > 0) {
+      const r = await confirm({
+        title: '¿Descartar esta compra?',
+        description: `Tienes ${lines.length} producto${lines.length === 1 ? '' : 's'} cargado${lines.length === 1 ? '' : 's'} que se perderán.`,
+        confirmLabel: 'Descartar', cancelLabel: 'Seguir registrando', tone: 'danger',
+      });
+      if (!r.ok) return;
+    }
+    draft.clear();
+    onClose();
+  };
 
   const { data: suppliers } = useQuery({
     queryKey: ['suppliers-all'],
@@ -214,13 +242,14 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
       queryClient.invalidateQueries({ queryKey: ['inv-margin-alerts'] });
       queryClient.invalidateQueries({ queryKey: ['inv-expiry'] });
       notifyMarginAlerts(res.data.marginAlerts);
+      draft.clear();
       onCreated(res.data.data);
     },
     onError: (err) => toast.error(getErrorMessage(err)),
   });
 
   return (
-    <Modal open onOpenChange={(v) => { if (!v) onClose(); }} size="xl" keepOpen
+    <Modal open onOpenChange={(v) => { if (!v) void handleCancel(); }} size="xl" keepOpen
       title="Registrar compra"
       description="Mercadería que ya llegó: actualiza stock y costo promedio de inmediato."
       footer={<>
@@ -229,7 +258,7 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
           {perception > 0 && <span className="text-ink-muted">Percepción <span className="font-medium tabular-nums text-ink">{formatCurrency(perception)}</span></span>}
           <span className="text-ink-muted">A pagar <span className="text-section font-semibold tabular-nums text-ink">{formatCurrency(total)}</span></span>
         </div>
-        <Btn onClick={onClose}>Cancelar</Btn>
+        <Btn onClick={() => void handleCancel()}>Cancelar</Btn>
         <Btn variant="primary" onClick={() => mutation.mutate()} loading={mutation.isPending} disabled={!canSubmit}>
           Registrar compra
         </Btn>
