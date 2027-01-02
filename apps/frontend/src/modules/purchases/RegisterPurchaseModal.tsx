@@ -188,7 +188,6 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
   const { data: photoReading } = useQuery({
     queryKey: ['invoice-photo-enabled'],
     queryFn: async () => (await api.get<{ data: { enabled: boolean } }>('/purchases/invoice-photo')).data.data.enabled,
-    staleTime: 10 * 60_000,
   });
   const closeInvoice = () => { invoice?.photos?.forEach(u => URL.revokeObjectURL(u)); setInvoice(null); };
   const readXml = async (file: File) => {
