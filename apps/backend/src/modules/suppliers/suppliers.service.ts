@@ -100,7 +100,7 @@ export class SuppliersService {
     await this.get(supplierId);
     const rows = await prisma.supplierProduct.findMany({
       where: { supplierId },
-      include: { product: { select: { id: true, name: true, barcode: true, currentStock: true, minStock: true, costPrice: true } } },
+      include: { product: { select: { id: true, name: true, barcode: true, currentStock: true, minStock: true, costPrice: true, isBulk: true, bulkUnit: true, trackExpiry: true, packSize: true } } },
       orderBy: [{ isPreferred: 'desc' }, { product: { name: 'asc' } }],
     });
     // Decimal se serializa como string en JSON — el frontend espera number.

@@ -82,6 +82,7 @@ export interface Product {
   id: string; name: string; barcode: string | null; costPrice: number;
   currentStock: number; category: { name: string };
   isBulk?: boolean; bulkUnit?: string | null; trackExpiry?: boolean;
+  packSize?: number | null;
 }
 
 export interface LowStockProduct {
@@ -94,8 +95,19 @@ export interface LowStockProduct {
 
 export interface SupplierCatalogItem {
   supplierId: string; productId: string; price: number;
-  supplierSku: string | null; isPreferred: boolean; lastPurchaseAt: string | null;
-  product: { id: string; name: string; barcode: string | null; currentStock: number; minStock: number; costPrice: number };
+  supplierSku: string | null; unitsPerPack: number | null; isPreferred: boolean; lastPurchaseAt: string | null;
+  product: { id: string; name: string; barcode: string | null; currentStock: number; minStock: number; costPrice: number;
+    isBulk?: boolean; bulkUnit?: string | null; trackExpiry?: boolean; packSize?: number | null;
+  };
+}
+
+/** Última compra al proveedor, para repetirla. */
+export interface LastPurchase {
+  orderNumber: string; date: string; igvIncluded: boolean;
+  items: Array<{
+    product: { id: string; name: string; isBulk: boolean; bulkUnit: string | null; trackExpiry: boolean; packSize: number | null; costPrice: number };
+    quantity: number; unitCost: number; isBonus: boolean;
+  }>;
 }
 
 /* ─── Status helpers ────────────────────────────────────────────────────── */

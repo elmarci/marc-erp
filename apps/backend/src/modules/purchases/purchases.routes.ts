@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { purchasesService, SUPPLIER_DOC_TYPES } from './purchases.service';
 import { supplierReturnsService, SUPPLIER_RETURN_REASONS } from './supplier-returns.service';
+import { matchInvoice } from './invoice-match.service';
 import { inventoryAlertsService } from '../inventory/inventory-alerts.service';
 import { authenticate, authorizeMinRole } from '../../middleware/auth';
 import { sendExcel } from '../../utils/excel';
@@ -153,6 +154,32 @@ router.get('/suppliers/:supplierId/statement', async (req: Request, res: Respons
   try {
     const result = await purchasesService.getSupplierStatement(req.params.supplierId);
     res.json({ success: true, data: result });
+  } catch (err) { next(err); }
+});
+
+router.get('/suppliers/:supplierId/last-purchase', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await purchasesService.getLastPurchase(req.params.supplierId);
+    res.json({ success: true, data: result });
+  } catch (err) { next(err); }
+});
+
+// Factura electrónica (XML) ya leída en el navegador: reconoce al proveedor
+// por RUC y cada línea contra el catálogo. No guarda nada.
+router.post('/match-invoice', authorizeMinRole('WAREHOUSE'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const data = z.object({
+      supplierId: z.string().uuid().optional(),
+      ruc: z.string().max(15).nullable().optional(),
+      docSeries: z.string().max(10).nullable().optional(),
+      docNumber: z.string().max(20).nullable().optional(),
+      lines: z.array(z.object({
+        sku: z.string().max(200).nullable().optional(),
+        barcode: z.string().max(200).nullable().optional(),
+        description: z.string().max(1000),
+      })).min(1).max(500),
+    }).parse(req.body);
+    res.json({ success: true, data: await matchInvoice(data) });
   } catch (err) { next(err); }
 });
 
@@ -443,6 +470,10 @@ router.post('/direct', authorizeMinRole('WAREHOUSE'), async (req: Request, res: 
         isBonus: z.boolean().optional(),
         batchNumber: z.string().optional(),
         expiryDate: z.coerce.date().optional(),
+        // Lo que se recuerda de este proveedor para la próxima compra.
+        listUnitCost: z.coerce.number().positive().optional(),
+        supplierSku: z.string().trim().max(60).optional(),
+        unitsPerPack: z.coerce.number().int().min(2).max(100000).optional(),
       })).min(1),
       payment: paymentSchema,
       // Si un pagador financió toda o parte de esta compra — ver Payer en el

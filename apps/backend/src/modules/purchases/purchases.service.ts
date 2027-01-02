@@ -36,6 +36,10 @@ interface DirectPurchaseItemInput {
   isBonus?: boolean;
   batchNumber?: string;
   expiryDate?: Date;
+  supplierSku?: string;
+  unitsPerPack?: number;
+  // Precio pagado por unidad sin contar lo que vino de regalo en la misma línea.
+  listUnitCost?: number;
 }
 
 export interface PurchasePaymentLeg {
@@ -349,6 +353,34 @@ export class PurchasesService {
     });
     if (!order) throw new NotFoundError('Orden de compra');
     return { ...order, accountingState: getAccountingState(order) };
+  }
+
+  /**
+   * Última compra vigente a un proveedor, para repetirla en Registrar compra.
+   * Una línea por producto (gana la pagada sobre la bonificación) y sin los
+   * productos que ya no están a la venta.
+   */
+  async getLastPurchase(supplierId: string) {
+    const order = await prisma.purchaseOrder.findFirst({
+      where: { supplierId, voidedAt: null, status: { in: ['RECEIVED', 'PARTIALLY_RECEIVED'] } },
+      orderBy: [{ receivedDate: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }],
+      include: {
+        items: {
+          where: { receivedQty: { gt: 0 }, product: { deletedAt: null, status: 'ACTIVE', isMiscItem: false } },
+          include: { product: { select: { id: true, name: true, isBulk: true, bulkUnit: true, trackExpiry: true, packSize: true, costPrice: true } } },
+          orderBy: { isBonus: 'asc' },
+        },
+      },
+    });
+    if (!order) return null;
+    const seen = new Set<string>();
+    const items = order.items.filter((i) => !seen.has(i.productId) && seen.add(i.productId)).map((i) => ({
+      product: { ...i.product, costPrice: Number(i.product.costPrice) },
+      quantity: Number(i.receivedQty),
+      unitCost: Number(i.unitCost),
+      isBonus: i.isBonus,
+    }));
+    return { orderNumber: order.orderNumber, date: order.receivedDate ?? order.createdAt, igvIncluded: order.igvIncluded, items };
   }
 
   async createOrder(userId: string, data: {
@@ -823,7 +855,10 @@ export class PurchasesService {
    */
   private async applyPurchaseLine(
     tx: Prisma.TransactionClient,
-    input: { productId: string; quantity: number; unitCost: number; isBonus: boolean; taxFactor?: number },
+    input: {
+      productId: string; quantity: number; unitCost: number; isBonus: boolean; taxFactor?: number;
+      supplierSku?: string; unitsPerPack?: number; listUnitCost?: number;
+    },
     context: { userId: string; supplierId: string; referenceId: string; notes: string },
   ) {
     // Bloquea la fila del producto hasta terminar: el costo promedio se calcula
@@ -873,10 +908,17 @@ export class PurchasesService {
     // El catálogo de precios del proveedor no debe ensuciarse con
     // bonificaciones (costo forzado a 0) — solo se registra con líneas pagadas.
     if (!input.isBonus) {
+      // Código del proveedor y unidades por caja solo si vinieron en esta
+      // compra: así una compra por unidad no borra lo ya aprendido.
+      const price = input.listUnitCost ?? input.unitCost;
+      const learned = {
+        ...(input.supplierSku ? { supplierSku: input.supplierSku } : {}),
+        ...(input.unitsPerPack ? { unitsPerPack: input.unitsPerPack } : {}),
+      };
       await tx.supplierProduct.upsert({
         where: { supplierId_productId: { supplierId: context.supplierId, productId: input.productId } },
-        create: { supplierId: context.supplierId, productId: input.productId, price: input.unitCost, lastPurchaseAt: new Date() },
-        update: { price: input.unitCost, lastPurchaseAt: new Date() },
+        create: { supplierId: context.supplierId, productId: input.productId, price, lastPurchaseAt: new Date(), ...learned },
+        update: { price, lastPurchaseAt: new Date(), ...learned },
       });
     }
   }
@@ -1301,6 +1343,9 @@ export class PurchasesService {
           unitCost: item.unitCost,
           isBonus: item.isBonus ?? false,
           taxFactor: await this.orderTaxFactor({ subtotal, taxAmount, igvIncluded }),
+          supplierSku: item.supplierSku,
+          unitsPerPack: item.unitsPerPack,
+          listUnitCost: item.listUnitCost,
         }, {
           userId,
           supplierId: data.supplierId,

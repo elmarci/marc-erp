@@ -477,8 +477,13 @@ model SupplierProduct {
   id             String    @id @default(uuid())
   supplierId     String    @map("supplier_id")
   productId      String    @map("product_id")
-  price          Decimal   @db.Decimal(10, 2)
+  // 4 decimales: al comprar por caja el costo por unidad no es exacto a 2.
+  price          Decimal   @db.Decimal(12, 4)
+  // Código del producto en la factura del proveedor: con él, la siguiente
+  // factura electrónica se reconoce sola.
   supplierSku    String?   @map("supplier_sku")
+  // Unidades que trae la caja o paquete de este proveedor.
+  unitsPerPack   Int?      @map("units_per_pack")
   isPreferred    Boolean   @default(false) @map("is_preferred")
   lastPurchaseAt DateTime? @map("last_purchase_at")
   createdAt      DateTime  @default(now()) @map("created_at")
