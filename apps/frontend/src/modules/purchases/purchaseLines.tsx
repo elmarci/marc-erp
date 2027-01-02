@@ -171,7 +171,7 @@ export function useBarcodeScan(
   return { handleKeyDown, scanCode };
 }
 
-async function findByCode(code: string): Promise<ScannedProduct | null> {
+export async function findByCode(code: string): Promise<ScannedProduct | null> {
   // UPC-A (12) y EAN-13 con 0 adelante son el mismo código.
   const variants = /^\d{12}$/.test(code) ? [code, `0${code}`] : /^0\d{12}$/.test(code) ? [code, code.slice(1)] : [code];
   for (const v of variants) {
