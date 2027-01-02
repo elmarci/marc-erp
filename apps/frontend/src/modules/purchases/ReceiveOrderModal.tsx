@@ -11,7 +11,7 @@ import { formatCurrency, cn } from '@/lib/utils';
 import { notifyMarginAlerts, type MarginAlert } from '@/lib/marginAlerts';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { SupplierDocFields, docPayload, emptyDoc, docProblem, useConsignees, type SupplierDoc } from './SupplierDocuments';
-import { PaymentLeg, PaymentStatusPicker, legsMatch } from './payment';
+import { PaymentLeg, PaymentStatusPicker, legsMatch, paymentToSend } from './payment';
 import { OrderDetail, Payer } from './types';
 
 export function ReceiveOrderModal({ order, onClose, onReceived }: {
@@ -125,7 +125,7 @@ export function ReceiveOrderModal({ order, onClose, onReceived }: {
       doc: docPayload(doc),
       payerId: payerMode ? (payerId || undefined) : undefined,
       payerAmount: payerMode ? payerAmountNum : undefined,
-      payment: (payerMode && payTarget === 0) ? undefined : payment,
+      payment: (payerMode && payTarget === 0) ? undefined : paymentToSend(payment),
     }),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['inv-alerts-summary'] });

@@ -30,6 +30,10 @@ export function legsSum(legs: PaymentLeg[]) {
   return legs.reduce((s, l) => s + (Number(l.amount) || 0), 0);
 }
 
+/** Lo que se manda al registrar: a crédito o sin monto no hay forma de pago que elegir. */
+export const paymentToSend = (p: { paid: boolean; legs: PaymentLeg[] }) =>
+  ({ paid: p.paid, legs: p.paid ? p.legs.filter((l) => l.amount > 0) : [] });
+
 export function legsMatch(legs: PaymentLeg[], total: number) {
   return legs.length > 0 && legs.every(l => l.amount > 0 && !!l.method) && Math.abs(legsSum(legs) - total) <= 0.01;
 }
