@@ -785,6 +785,21 @@ model StockAlert {
 // COMPRAS
 // =============================================================================
 
+// Persona a cuyo nombre (DNI) sale la boleta o factura de la compra. Sirve para
+// saber cuánto se compró a nombre de cada una.
+model Consignee {
+  id             String   @id @default(uuid())
+  name           String
+  documentNumber String   @unique @map("document_number")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at")
+
+  purchaseOrders PurchaseOrder[]
+
+  @@map("consignees")
+}
+
 model PurchaseOrder {
   id                    String                @id @default(uuid())
   orderNumber           String                @unique @map("order_number")
@@ -836,6 +851,7 @@ model PurchaseOrder {
   docSeries             String?               @map("doc_series")
   docNumber             String?               @map("doc_number")
   docIssueDate          DateTime?             @map("doc_issue_date")
+  consigneeId           String?               @map("consignee_id")
   // Suma de las notas de crédito del proveedor sobre esta compra. Ya está
   // incluida en paidAmount (la deuda que queda es totalAmount − paidAmount);
   // este campo solo dice qué parte de lo "saldado" no fue dinero.
@@ -848,6 +864,7 @@ model PurchaseOrder {
 
   supplier        Supplier            @relation(fields: [supplierId], references: [id])
   payer           Payer?              @relation(fields: [payerId], references: [id])
+  consignee       Consignee?          @relation(fields: [consigneeId], references: [id])
   user            User                @relation(fields: [userId], references: [id])
   approvedBy      User?               @relation("ApprovedByPurchases", fields: [approvedById], references: [id])
   voidedBy        User?               @relation("VoidedByPurchases", fields: [voidedById], references: [id])
@@ -861,6 +878,7 @@ model PurchaseOrder {
   @@index([supplierId])
   @@index([supplierId, docSeries, docNumber])
   @@index([payerId])
+  @@index([consigneeId])
   @@index([status])
   @@index([createdAt])
   @@map("purchase_orders")

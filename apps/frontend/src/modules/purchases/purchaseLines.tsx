@@ -250,7 +250,7 @@ export function DirectLineRow({ line: l, includeTax, lastPrice, onChange, onRemo
           </div>
           {qty > 0 && (
             <p className="text-meta tabular-nums text-ink-muted">
-              Entran {qty.toLocaleString('es-PE', { maximumFractionDigits: 3 })} {unit}{!l.isBonus && ` a S/ ${unitCost.toFixed(4)} cada ${l.isBulk ? unit : 'una'}`}
+              Entran {qty.toLocaleString('es-PE', { maximumFractionDigits: 3 })} {unit}{!l.isBonus && ` × S/ ${unitCost.toFixed(4)} = S/ ${(qty * unitCost).toFixed(2)}`}
             </p>
           )}
         </>

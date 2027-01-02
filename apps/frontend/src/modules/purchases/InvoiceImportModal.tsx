@@ -11,6 +11,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { cn, formatCurrency } from '@/lib/utils';
 import type { InvoiceXml, InvoiceXmlLine } from './invoiceXml';
 import { guessPhotoUnits, mergeLines, newLine, unitLabel, type DirectLine } from './lineMath';
+import { MoneyBreakdown } from './MoneyBreakdown';
 import { QuickProductModal } from './QuickProductModal';
 import { DOC_TYPE_LABELS, isValidRuc } from './SupplierDocuments';
 import type { Product, Supplier } from './types';
@@ -25,7 +26,7 @@ interface MatchResult {
   lines: Array<{ matchedBy: 'sku' | 'barcode' | null; product: MatchedProduct | null; suggestions: MatchedProduct[] }>;
 }
 /** Lo que decidió la persona en un renglón (encima de lo reconocido). */
-interface Choice { product?: MatchedProduct | null; units?: string; skip?: boolean; quantity?: string; total?: string }
+interface Choice { product?: MatchedProduct | null; units?: string; skip?: boolean; quantity?: string; cost?: string; total?: string }
 
 export interface ImportedInvoice { supplierId: string; invoice: InvoiceXml; lines: DirectLine[] }
 
@@ -78,6 +79,7 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
     const unitsNum = Number(units) || 0;
     return {
       line, product, units, unitsNum, skip: !!c.skip, suggestions: m?.suggestions ?? [], askHint: guess?.units === null ? guess.ask : undefined,
+      costInput: c.cost ?? (line.quantity > 0 ? String(Number((line.total / line.quantity).toFixed(4))) : ''),
       quantityInput: c.quantity ?? String(read.quantity), totalInput: c.total ?? String(Number(read.total.toFixed(2))),
       done: !!c.skip || (!!product && unitsNum > 0 && line.quantity > 0 && (line.isBonus || line.total > 0)),
     };
@@ -136,11 +138,7 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
                   <img src={url} alt="" className="h-20 w-16 object-cover" />
                 </button>
               ))}
-              <p className="min-w-0 flex-1 text-table text-ink-muted">
-                Compara con el papel. Los productos suman <span className={cn('font-medium tabular-nums', sumOff ? 'text-bad-ink' : 'text-ink')}>{formatCurrency(readSum)}</span>{' '}
-                y la {word} dice <span className="font-medium tabular-nums text-ink">{formatCurrency(invoice.payable)}</span>
-                {invoice.perception > 0 && <> más {formatCurrency(invoice.perception)} de percepción</>}.
-              </p>
+              <p className="min-w-0 flex-1 text-table text-ink-muted">Compara con el papel: cantidad × costo unitario = total.</p>
             </div>
           )}
 
@@ -163,28 +161,39 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
             </div>
           )}
 
+          <MoneyBreakdown rows={[
+            ['Subtotal', invoice.igv !== null ? invoice.payable - invoice.igv : null],
+            ['IGV', invoice.igv],
+            ['Percepción', invoice.perception > 0 ? invoice.perception : 0],
+            [`Total de la ${word}`, invoice.payable + invoice.perception],
+          ]} check={{ label: 'Suma de los productos', value: readSum, expected: invoice.payable, tolerance: 0.05 + 0.01 * rows.length }} />
+
           <div className="divide-y divide-line rounded-srf shadow-[0_0_0_1px_hsl(var(--line))]">
             {rows.map((r, i) => (
               <div key={i} className={cn('grid gap-2 px-3 py-3 md:grid-cols-2 md:gap-4', r.skip && 'opacity-60')}>
                 <div className="min-w-0">
                   <p className="text-table font-medium text-ink">{r.line.description}</p>
                   {fromPhoto && !r.skip && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-meta text-ink-muted">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-meta md:gap-2 text-ink-muted">
                       <input type="number" min={0} step="any" inputMode="decimal" value={r.quantityInput} aria-label={`Cantidad de ${r.line.description}`}
-                        onChange={(e) => setChoice(i, { quantity: e.target.value })}
-                        className={cn(fieldCls, 'h-8 w-20 text-right tabular-nums', !(r.line.quantity > 0) && invalidCls)} />
+                        onChange={(e) => setChoice(i, { quantity: e.target.value, cost: undefined })}
+                        className={cn(fieldCls, 'h-8 w-16 text-right tabular-nums md:w-20', !(r.line.quantity > 0) && invalidCls)} />
                       {unitLabel(r.line.unitCode)}
                       {r.line.isBonus ? <span>· Bonificación</span> : <>
-                        <span>por S/</span>
+                        <span aria-hidden>×</span>
+                        <input type="number" min={0} step="any" inputMode="decimal" value={r.costInput} aria-label={`Costo unitario de ${r.line.description}`}
+                          onChange={(e) => setChoice(i, { cost: e.target.value, total: String(Number((r.line.quantity * (Number(e.target.value) || 0)).toFixed(2))) })}
+                          className={cn(fieldCls, 'h-8 w-20 text-right tabular-nums md:w-24', !(r.line.total > 0) && invalidCls)} />
+                        <span>= S/</span>
                         <input type="number" min={0} step="any" inputMode="decimal" value={r.totalInput} aria-label={`Importe de ${r.line.description}`}
-                          onChange={(e) => setChoice(i, { total: e.target.value })}
-                          className={cn(fieldCls, 'h-8 w-24 text-right tabular-nums', !(r.line.total > 0) && invalidCls)} />
+                          onChange={(e) => setChoice(i, { total: e.target.value, cost: undefined })}
+                          className={cn(fieldCls, 'h-8 w-20 text-right tabular-nums md:w-24', !(r.line.total > 0) && invalidCls)} />
                       </>}
                     </div>
                   )}
                   {r.line.unsure && !r.skip && <p className="mt-1 text-meta font-medium text-warn-ink">Se leyó con duda: compáralo con el papel.</p>}
                   {(!fromPhoto || r.skip) && <p className="text-meta tabular-nums text-ink-muted">
-                    {r.line.quantity} {unitLabel(r.line.unitCode)} · {r.line.isBonus ? 'Bonificación' : formatCurrency(r.line.total)}
+                    {r.line.quantity} {unitLabel(r.line.unitCode)} {r.line.isBonus ? '· Bonificación' : `× S/ ${Number((r.line.total / r.line.quantity).toFixed(4))} = ${formatCurrency(r.line.total)}`}
                     {r.line.sku && ` · Cód. ${r.line.sku}`}
                   </p>}
                 </div>
@@ -209,8 +218,8 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
                           className={cn(fieldCls, 'h-8 w-20 text-right tabular-nums', !(r.unitsNum > 0) && invalidCls)} />
                         {r.product.isBulk ? r.product.bulkUnit : 'und'}
                         {r.unitsNum > 0 && r.line.quantity > 0 && <span className="tabular-nums">
-                          = {(r.line.quantity * r.unitsNum).toLocaleString('es-PE', { maximumFractionDigits: 3 })}
-                          {!r.line.isBonus && ` a S/ ${(r.line.total / (r.line.quantity * r.unitsNum)).toFixed(4)}`}
+                          · entran {(r.line.quantity * r.unitsNum).toLocaleString('es-PE', { maximumFractionDigits: 3 })}
+                          {!r.line.isBonus && ` × S/ ${(r.line.total / (r.line.quantity * r.unitsNum)).toFixed(4)} = ${formatCurrency(r.line.total)}`}
                         </span>}
                       </label>
                       {!(r.unitsNum > 0) && (

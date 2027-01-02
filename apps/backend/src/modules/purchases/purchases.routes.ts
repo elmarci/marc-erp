@@ -27,6 +27,7 @@ const docSchema = z.object({
   docNumber: z.string().max(20).nullable().optional(),
   docIssueDate: z.coerce.date().nullable().optional(),
   supplierTaxId: z.string().max(11).nullable().optional(),
+  consigneeId: z.string().uuid().nullable().optional(),
 }).optional();
 
 const listFiltersSchema = z.object({
@@ -42,6 +43,8 @@ const listFiltersSchema = z.object({
   amountMin: z.coerce.number().min(0).optional(),
   amountMax: z.coerce.number().min(0).optional(),
   onlyPending: z.coerce.boolean().optional(),
+  // 'none' = compras sin consignatario.
+  consigneeId: z.union([z.literal('none'), z.string().uuid()]).optional(),
   methodUsed: z.enum(['CASH', 'YAPE', 'PLIN', 'TRANSFER', 'DEBIT_CARD', 'CREDIT_CARD', 'OTHER', 'CREDITO_PAGADOR', 'MIXTO', 'SIN_PAGO']).optional(),
 });
 
@@ -106,6 +109,8 @@ router.get('/export', async (req: Request, res: Response, next: NextFunction) =>
       { header: 'Percepción', key: 'perceptionAmount', width: 12 },
       { header: 'Total', key: 'totalAmount', width: 12 },
       { header: 'Factura proveedor', key: 'supplierInvoice', width: 18 },
+      { header: 'Consignatario', key: 'consignee', width: 30 },
+      { header: 'DNI consignatario', key: 'consigneeDoc', width: 16 },
       { header: 'Registrado por', key: 'user', width: 20 },
     ], orders.map((o) => ({
       orderNumber: o.orderNumber,
@@ -121,6 +126,8 @@ router.get('/export', async (req: Request, res: Response, next: NextFunction) =>
       perceptionAmount: Number(o.perceptionAmount),
       totalAmount: Number(o.totalAmount),
       supplierInvoice: o.supplierInvoice ?? '',
+      consignee: o.consignee?.name ?? '',
+      consigneeDoc: o.consignee?.documentNumber ?? '',
       user: `${o.user.firstName} ${o.user.lastName}`,
     })));
   } catch (err) { next(err); }
@@ -238,6 +245,13 @@ router.post('/payment-batches/:batchId/revert', authorizeMinRole('SUPERVISOR'), 
     const { reason } = z.object({ reason: z.string().min(3, 'Indica el motivo de la reversión.') }).parse(req.body);
     const result = await purchasesService.revertSupplierPaymentBatch(req.params.batchId, req.user!.sub, reason);
     res.json({ success: true, data: result });
+  } catch (err) { next(err); }
+});
+
+// Consignatarios: a nombre de quién sale el comprobante. Antes de "/:id".
+router.get('/consignees', authorizeMinRole('WAREHOUSE'), async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json({ success: true, data: await purchasesService.listConsignees() });
   } catch (err) { next(err); }
 });
 
@@ -461,7 +475,7 @@ router.post('/:id/receive', authorizeMinRole('WAREHOUSE'), async (req: Request, 
     }).parse(req.body);
 
     // El comprobante suele llegar con la mercadería.
-    if (doc && (doc.docSeries || doc.docNumber || doc.docType)) {
+    if (doc && (doc.docSeries || doc.docNumber || doc.docType || doc.consigneeId)) {
       await purchasesService.updateDocument(req.params.id, doc);
     }
     const receipt = await purchasesService.receiveOrder(

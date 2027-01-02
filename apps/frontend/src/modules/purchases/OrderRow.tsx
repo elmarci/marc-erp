@@ -143,7 +143,10 @@ export function OrderRow({ order }: { order: PurchaseOrder }) {
     <>
       <tr className={cn('cursor-pointer transition-colors hover:bg-ink/[0.025]', expanded && 'bg-ink/[0.025]')} onClick={() => setExpanded(v => !v)}>
         <td className={cn(tdCls, 'font-medium tabular-nums', isVoided && 'text-ink-muted line-through')}>{order.orderNumber}</td>
-        <td className={cn(tdCls, 'max-w-[280px] truncate')}>{order.supplier.businessName}</td>
+        <td className={cn(tdCls, 'max-w-[280px]')}>
+          <span className="block truncate">{order.supplier.businessName}</span>
+          {order.consignee && <span className="block truncate text-meta text-ink-muted">{order.consignee.name}</span>}
+        </td>
         <td className={tdCls}><StatusBadge tone={STATUS_TONE[order.status] ?? 'neutral'}>{STATUS_LABELS[order.status] ?? order.status}</StatusBadge></td>
         <td className={tdCls}>
           <StatusBadge tone={ACCOUNTING_STATE_TONE[order.accountingState] ?? 'neutral'}>
@@ -231,8 +234,9 @@ export function OrderRow({ order }: { order: PurchaseOrder }) {
                   </tbody>
                 </table>
                 <div className="flex flex-wrap justify-end gap-x-5 gap-y-1 px-3 py-2 text-table">
+                  <span className="text-ink-muted">Subtotal <span className="font-medium tabular-nums text-ink">{formatCurrency(Number(detail.subtotal) - (detail.igvIncluded ? Number(detail.taxAmount) : 0))}</span></span>
                   {Number(detail.taxAmount) > 0 && (
-                    <span className="text-ink-muted">{detail.igvIncluded ? 'IGV incluido' : 'IGV sumado'} <span className="font-medium tabular-nums text-ink">{formatCurrency(detail.taxAmount)}</span></span>
+                    <span className="text-ink-muted">IGV <span className="font-medium tabular-nums text-ink">{formatCurrency(detail.taxAmount)}</span></span>
                   )}
                   {Number(detail.perceptionAmount ?? 0) > 0 && (
                     <span className="text-ink-muted">Percepción <span className="font-medium tabular-nums text-ink">{formatCurrency(detail.perceptionAmount ?? 0)}</span></span>
@@ -254,10 +258,13 @@ export function OrderRow({ order }: { order: PurchaseOrder }) {
                     ) : <span className="text-ink-muted">Sin registrar</span>}
                     {!detail.voidedAt && (
                       <button type="button" className="text-meta font-medium text-brand hover:underline" onClick={() => setEditingDoc(true)}>
-                        {detail.supplierInvoice || detail.docType ? 'Corregir' : 'Agregar'}
+                        {detail.supplierInvoice || detail.docType || detail.consignee ? 'Corregir' : 'Agregar'}
                       </button>
                     )}
                   </div>
+                  <span className="text-meta text-ink-muted">
+                    Consignatario: {detail.consignee ? <span className="font-medium text-ink">{detail.consignee.name} · DNI {detail.consignee.documentNumber}</span> : 'sin indicar'}
+                  </span>
                   {detail.receivedDate && <span className="text-meta text-ink-muted">Mercadería recibida el {formatDate(detail.receivedDate)}</span>}
                   {detail.notes && <span className="text-meta text-ink-muted">Notas: {detail.notes}</span>}
                 </div>

@@ -7,8 +7,8 @@ import { api, getErrorMessage } from '@/services/api';
 import { formatCurrency, formatCost, cn, looksLikeScannedCode, todayLimaDateString } from '@/lib/utils';
 import { notifyMarginAlerts, type MarginAlert } from '@/lib/marginAlerts';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
-import { SupplierDocFields, emptyDoc, docPayload, docProblem, type SupplierDoc } from './SupplierDocuments';
-import { PaymentLeg, PaymentLegsEditor, PaymentStatusPicker, legsMatch } from './payment';
+import { SupplierDocFields, consigneeByDocument, emptyDoc, docPayload, docProblem, useConsignees, type SupplierDoc } from './SupplierDocuments';
+import { PaymentLeg, PaymentLegsEditor, PaymentStatusPicker, legsMatch, legsSum } from './payment';
 import { Btn, Field, Modal, Panel, Segmented, Toggle, fieldCls, useConfirm } from '@/components/erp';
 import { useFormDraft } from '@/hooks/useFormDraft';
 import { LastPurchase, OrderDetail, Payer, Product, Supplier, SupplierCatalogItem } from './types';
@@ -16,6 +16,7 @@ import { DirectLineRow, ScanModePicker, SupplierCatalogPicker, scanUnits, useBar
 import { addUnits, effQty, effUnitCost, newLine, type DirectLine, type LineProduct } from './lineMath';
 import { decodeXml, parseInvoiceXml, type InvoiceXml } from './invoiceXml';
 import { InvoiceImportModal, type ImportedInvoice } from './InvoiceImportModal';
+import { MoneyBreakdown } from './MoneyBreakdown';
 import { InvoicePhotoModal } from './InvoicePhotoModal';
 import { QuickProductModal } from './QuickProductModal';
 import { CameraScanner, isCameraScanSupported } from '@/modules/pos/CameraScanner';
@@ -29,7 +30,9 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search, 300);
   const [lines, setLines] = useState<DirectLine[]>([]);
-  const [payment, setPayment] = useState<{ paid: boolean; legs: PaymentLeg[] }>({ paid: true, legs: [{ amount: 0, method: 'CASH' }] });
+  const [payment, setPayment] = useState<{ paid: boolean; legs: PaymentLeg[] }>({ paid: true, legs: [{ amount: 0, method: '' }] });
+  // Total que figura en el papel: si no coincide con lo cargado, algo falta o está mal.
+  const [paperTotal, setPaperTotal] = useState('');
   // Afecto a IGV: los costos que se escriben YA traen el IGV; solo se calcula
   // lo que va dentro para llevar la cuenta del IGV de facturas y boletas.
   const [includeTax, setIncludeTax] = useState(false);
@@ -53,12 +56,13 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
   const draft = useFormDraft({
     name: 'purchase-register',
     label: 'tu compra sin terminar',
-    data: { supplierId, doc, date, notes, lines, payment, includeTax, hasPerception, perceptionInput, payerMode, payerId, payerAmountInput },
+    data: { supplierId, doc, date, notes, lines, payment, includeTax, hasPerception, perceptionInput, payerMode, payerId, payerAmountInput, paperTotal },
     isEmpty: (d) => !d.supplierId && d.lines.length === 0,
     restore: (d) => {
       setSupplierId(d.supplierId); setDoc({ ...emptyDoc(), ...d.doc }); setDate(d.date); setNotes(d.notes);
       setLines(d.lines); setPayment(d.payment); setIncludeTax(d.includeTax); setHasPerception(d.hasPerception);
       setPerceptionInput(d.perceptionInput); setPayerMode(d.payerMode); setPayerId(d.payerId); setPayerAmountInput(d.payerAmountInput);
+      setPaperTotal(d.paperTotal ?? '');
     },
   });
   const confirm = useConfirm();
@@ -79,6 +83,8 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
     queryKey: ['suppliers-all'],
     queryFn: async () => (await api.get<{ data: Supplier[] }>('/suppliers?limit=200')).data.data,
   });
+
+  const { data: consignees } = useConsignees();
 
   const { data: payers } = useQuery({
     queryKey: ['payers'],
@@ -199,7 +205,9 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
   };
   const importInvoice = ({ supplierId: id, invoice: x, lines: imported }: ImportedInvoice) => {
     setSupplierId(id);
-    setDoc({ docType: x.docType, docSeries: x.docSeries, docNumber: x.docNumber, docIssueDate: x.docIssueDate, supplierTaxId: x.supplierRuc || suppliers?.find(s => s.id === id)?.taxId || '' });
+    setDoc({ docType: x.docType, docSeries: x.docSeries, docNumber: x.docNumber, docIssueDate: x.docIssueDate, supplierTaxId: x.supplierRuc || suppliers?.find(s => s.id === id)?.taxId || '',
+      consigneeId: consigneeByDocument(consignees, x.customerDocument)?.id ?? '' });
+    setPaperTotal((x.payable + x.perception).toFixed(2));
     const ids = new Set(imported.map(l => l.productId));
     setLines(v => [...imported, ...v.filter(l => !ids.has(l.productId))]);
     setIncludeTax(x.hasIgv);
@@ -228,7 +236,7 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
     }
     setPayerMode(false); setPayerId(''); setShowNewPayer(false);
     setPayment(p => m === 'now'
-      ? { paid: true, legs: p.legs.length ? p.legs : [{ amount: total, method: 'CASH' }] }
+      ? { paid: true, legs: p.legs.length ? p.legs : [{ amount: total, method: '' }] }
       : { ...p, paid: false });
   };
 
@@ -256,7 +264,13 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
     setDoc(d => ({ ...d, supplierTaxId: suppliers?.find(s => s.id === id)?.taxId ?? '' }));
   };
   const docIssue = docProblem(doc, supplierTaxId);
-  const canSubmit = !!supplierId && lines.length > 0 && lines.every(l => effQty(l) > 0) && !missingExpiry && !docIssue
+  const missingConsignee = !!consignees?.length && !doc.consigneeId;
+  const paperNum = Number(paperTotal) || 0;
+  const paperDiff = paperNum > 0 ? Math.round((total - paperNum) * 100) / 100 : 0;
+  // Centavos de redondeo de los costos por unidad no cuentan como diferencia.
+  const paperOk = Math.abs(paperDiff) <= 0.05;
+  const paidNow = Math.round((payerAmountNum + (payment.paid && payTarget > 0 ? legsSum(payment.legs) : 0)) * 100) / 100;
+  const canSubmit = !!supplierId && lines.length > 0 && lines.every(l => effQty(l) > 0) && !missingExpiry && !docIssue && !missingConsignee
     && (payerMode
       ? !!payerId && payerAmountNum > 0.009 && (payTarget === 0 || !payment.paid || legsMatch(payment.legs, payTarget))
       : (!payment.paid || total === 0 || legsMatch(payment.legs, total)));
@@ -323,6 +337,9 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
           <span className="text-ink-muted">Mercadería <span className="font-medium tabular-nums text-ink">{formatCurrency(goodsTotal)}</span></span>
           {perception > 0 && <span className="text-ink-muted">Percepción <span className="font-medium tabular-nums text-ink">{formatCurrency(perception)}</span></span>}
           <span className="text-ink-muted">A pagar <span className="text-section font-semibold tabular-nums text-ink">{formatCurrency(total)}</span></span>
+          {paperNum > 0 && lines.length > 0 && (paperOk
+            ? <span className="font-medium text-ok-ink">Cuadra con el papel</span>
+            : <span className="font-medium text-bad-ink">No cuadra: {paperDiff > 0 ? 'sobran' : 'faltan'} {formatCurrency(Math.abs(paperDiff))}</span>)}
         </div>
         <Btn onClick={() => void handleCancel()}>Cancelar</Btn>
         <Btn variant="primary" onClick={() => mutation.mutate()} loading={mutation.isPending} disabled={!canSubmit}>
@@ -357,6 +374,7 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
           </div>
           <SupplierDocFields value={doc} onChange={setDoc} supplierTaxId={supplierTaxId} editableRuc={!!supplierId} />
           {docIssue && supplierId && <p className="text-meta text-bad-ink">{docIssue}</p>}
+          {missingConsignee && lines.length > 0 && <p className="text-meta text-bad-ink">Elige el consignatario: a nombre de quién salió la compra.</p>}
         </Panel>
 
         <Panel title="Productos" meta={lines.length ? `${lines.length} ${lines.length === 1 ? 'producto' : 'productos'}` : undefined}
@@ -527,6 +545,24 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
                 )}
               </div>
             )}
+          </Panel>
+        )}
+
+        {lines.length > 0 && (
+          <Panel title="Resumen" bodyClassName="flex flex-col gap-3 p-4">
+            <Field label="Total que dice la boleta o factura">
+              <div className="w-40">
+                <MoneyInput size="sm" min={0} value={paperTotal} aria-label="Total que dice la boleta o factura"
+                  onChange={e => setPaperTotal(e.target.value)} />
+              </div>
+            </Field>
+            <MoneyBreakdown rows={[
+              ['Subtotal', goodsTotal - igvInside],
+              ['IGV', includeTax ? igvInside : null],
+              ['Percepción', perception],
+              ['Total a pagar', total],
+              ['Monto pagado', paidNow],
+            ]} check={paperNum > 0 ? { label: 'Total del papel', value: total, expected: paperNum, tolerance: 0.05 } : undefined} />
           </Panel>
         )}
 

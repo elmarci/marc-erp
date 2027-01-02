@@ -15,7 +15,12 @@ export interface InvoiceXml {
   docSeries: string; docNumber: string; docIssueDate: string;
   supplierRuc: string; supplierName: string;
   lines: InvoiceXmlLine[];
-  hasIgv: boolean; perception: number;
+  hasIgv: boolean;
+  /** IGV dentro del total; null si el comprobante no lo dice. */
+  igv: number | null;
+  perception: number;
+  /** DNI o RUC del cliente que figura en el comprobante. */
+  customerDocument: string;
   /** Importe total del comprobante, sin percepción. */
   payable: number;
   warnings: string[];
@@ -101,10 +106,15 @@ export function parseInvoiceXml(xml: string): InvoiceXml {
     }
   }
 
+  const igvSum = round2(sum(kids(root, 'TaxTotal').flatMap((t) => kids(t, 'TaxSubtotal'))
+    .filter((s) => text(at(s, 'TaxCategory', 'TaxScheme', 'ID')) === '1000').map((s) => num(at(s, 'TaxAmount')))));
+  const customer = at(root, 'AccountingCustomerParty');
+
   return {
     docType: typeCode === '03' ? 'BOLETA' : 'FACTURA',
     docSeries, docNumber: rawNumber.replace(/^0+(?=\d)/, ''), docIssueDate: text(at(root, 'IssueDate')),
-    supplierRuc, supplierName, lines, hasIgv, perception,
+    supplierRuc, supplierName, lines, hasIgv, igv: hasIgv && igvSum > 0 ? igvSum : null, perception,
+    customerDocument: text(at(customer, 'Party', 'PartyIdentification', 'ID')) || text(at(customer, 'CustomerAssignedAccountID')),
     payable: Math.abs(diff - perception) <= 0.05 && perception > 0 ? round2(payable - perception) : payable,
     warnings,
   };

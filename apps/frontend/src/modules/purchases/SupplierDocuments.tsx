@@ -1,11 +1,12 @@
 import { Btn, Modal as ErpModal } from '@/components/erp';
 import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { api, getErrorMessage } from '@/services/api';
 import { cn } from '@/lib/utils';
+import type { Consignee } from './types';
 
 /* ─── Comprobante del proveedor ─────────────────────────────────────────── */
 
@@ -25,9 +26,26 @@ export interface SupplierDoc {
   docNumber: string;
   docIssueDate: string; // YYYY-MM-DD
   supplierTaxId: string;
+  /** A nombre de quién sale el comprobante. */
+  consigneeId: string;
 }
 
-export const emptyDoc = (): SupplierDoc => ({ docType: '', docSeries: '', docNumber: '', docIssueDate: '', supplierTaxId: '' });
+export const emptyDoc = (): SupplierDoc => ({ docType: '', docSeries: '', docNumber: '', docIssueDate: '', supplierTaxId: '', consigneeId: '' });
+
+export function useConsignees() {
+  return useQuery({
+    queryKey: ['consignees'],
+    queryFn: async () => (await api.get<{ data: Consignee[] }>('/purchases/consignees')).data.data,
+    staleTime: 5 * 60_000,
+  });
+}
+
+/** El DNI del papel (o el RUC 10 de esa persona) contra los consignatarios. */
+export function consigneeByDocument(list: Consignee[] | undefined, document: string | undefined): Consignee | undefined {
+  const d = (document ?? '').replace(/\D/g, '');
+  const dni = d.length === 11 && d.startsWith('10') ? d.slice(2, 10) : d;
+  return dni.length === 8 ? list?.find((c) => c.documentNumber === dni) : undefined;
+}
 
 const RUC_WEIGHTS = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
 /** Mismo control que el backend: 11 dígitos, prefijo y dígito verificador. */
@@ -40,13 +58,14 @@ export function isValidRuc(value: string | null | undefined): boolean {
 
 /** Lo que se manda al backend, o undefined si no se llenó nada. */
 export function docPayload(doc: SupplierDoc) {
-  if (!doc.docType && !doc.docSeries.trim() && !doc.docNumber.trim()) return undefined;
+  if (!doc.docType && !doc.docSeries.trim() && !doc.docNumber.trim() && !doc.consigneeId) return undefined;
   return {
     docType: doc.docType || null,
     docSeries: doc.docSeries.trim() || null,
     docNumber: doc.docNumber.trim() || null,
     docIssueDate: doc.docIssueDate ? new Date(`${doc.docIssueDate}T12:00:00`).toISOString() : null,
     supplierTaxId: doc.supplierTaxId.trim() || null,
+    consigneeId: doc.consigneeId || undefined,
   };
 }
 
@@ -69,10 +88,20 @@ export function SupplierDocFields({ value, onChange, supplierTaxId, className, e
   editableRuc?: boolean;
 }) {
   const set = (patch: Partial<SupplierDoc>) => onChange({ ...value, ...patch });
+  const { data: consignees } = useConsignees();
   const needsRuc = editableRuc || (value.docType === 'FACTURA' && !isValidRuc(supplierTaxId));
   const rucTyped = value.supplierTaxId.trim();
   return (
     <div className={cn('grid grid-cols-2 gap-3 sm:grid-cols-4', className)}>
+      {!!consignees?.length && (
+        <div className="col-span-2 sm:col-span-4">
+          <label className="mb-1 block text-body font-medium" htmlFor="doc-consignee">Consignatario<span className="text-bad-ink"> *</span></label>
+          <Select id="doc-consignee" value={value.consigneeId} onChange={(e) => set({ consigneeId: e.target.value })}>
+            <option value="">¿A nombre de quién salió?</option>
+            {consignees.map((c) => <option key={c.id} value={c.id}>{c.name} · DNI {c.documentNumber}</option>)}
+          </Select>
+        </div>
+      )}
       <div>
         <label className="mb-1 block text-body font-medium">Comprobante</label>
         <Select value={value.docType} onChange={(e) => set({ docType: e.target.value })}>
@@ -129,6 +158,7 @@ function Modal({ title, subtitle, onClose, children, footer, wide }: {
 interface OrderDocInfo {
   id: string; orderNumber: string;
   docType?: string | null; docSeries?: string | null; docNumber?: string | null; docIssueDate?: string | null;
+  consignee?: { id: string } | null;
   supplierInvoice?: string | null;
   supplier: { businessName: string; taxId: string | null };
 }
@@ -141,6 +171,7 @@ export function EditDocumentModal({ order, onClose }: { order: OrderDocInfo; onC
     docNumber: order.docNumber ?? '',
     docIssueDate: order.docIssueDate ? order.docIssueDate.slice(0, 10) : '',
     supplierTaxId: '',
+    consigneeId: order.consignee?.id ?? '',
   });
   const problem = docProblem(doc, order.supplier.taxId);
   const mutation = useMutation({
@@ -155,7 +186,7 @@ export function EditDocumentModal({ order, onClose }: { order: OrderDocInfo; onC
   });
   return (
     <Modal
-      title="Comprobante del proveedor"
+      title="Comprobante y consignatario"
       subtitle={`${order.orderNumber} · ${order.supplier.businessName}`}
       onClose={onClose}
       footer={<>

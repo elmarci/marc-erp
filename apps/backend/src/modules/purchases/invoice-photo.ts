@@ -14,6 +14,7 @@ export const photoReadSchema = z.object({
   currency: z.enum(['PEN', 'USD', 'OTHER']),
   supplier_ruc: z.string().nullable().describe('RUC de quien VENDE (11 dígitos), nunca el del cliente ni el del transportista'),
   supplier_name: z.string().nullable(),
+  customer_document: z.string().nullable().describe('DNI o RUC del CLIENTE o consignatario, solo dígitos'),
   lines: z.array(z.object({
     description: z.string().describe('Descripción completa tal como está impresa'),
     code: z.string().nullable().describe('Código del producto impreso en el renglón'),
@@ -49,8 +50,10 @@ export interface PhotoInvoiceLine {
 }
 export interface PhotoInvoice {
   docType: PhotoRead['doc_type']; docSeries: string; docNumber: string; docIssueDate: string;
-  supplierRuc: string; supplierName: string; lines: PhotoInvoiceLine[];
-  hasIgv: boolean; perception: number; payable: number; warnings: string[];
+  supplierRuc: string; supplierName: string; customerDocument: string; lines: PhotoInvoiceLine[];
+  hasIgv: boolean;
+  /** IGV dentro del total; null si el papel no lo dice. */
+  igv: number | null; perception: number; payable: number; warnings: string[];
 }
 
 const UNIT_ALIASES: Record<string, string> = { UND: 'NIU', UN: 'NIU', UNI: 'NIU', UNID: 'NIU', U: 'NIU', CAJA: 'CJ', CJA: 'CJ', PQT: 'PK', PAQ: 'PK', PACK: 'PK', DOC: 'DZN', DOCENA: 'DZN', KG: 'KGM', KILO: 'KGM', TIR: 'TIRA' };
@@ -104,6 +107,15 @@ export function photoToInvoice(r: PhotoRead): PhotoInvoice {
     }
   }
 
+  // Precio sin IGV e importe con IGV en todos los renglones: lleva IGV aunque no lo sume al pie.
+  const priced = r.lines.filter((l) => l.quantity > 0 && l.amount > 0 && !l.is_free);
+  const impliesIgv = priced.length > 0 && priced.every((l) => !!l.unit_price && Math.abs(l.amount / (l.quantity * l.unit_price) - 1.18) < 0.005);
+  const fullIgv = round2(payable - payable / 1.18);
+  const igvInside = igv > 0 ? round2(igv) : impliesIgv ? fullIgv : null;
+  if (igv > 0 && Math.abs(igv - fullIgv) > 0.1) {
+    warnings.push(`El IGV del papel (S/ ${igv.toFixed(2)}) no es el 18% de todo: puede haber productos exonerados o un número mal leído.`);
+  }
+
   const ruc = (r.supplier_ruc ?? '').replace(/\D/g, '');
   if (ruc && !isValidRuc(ruc)) warnings.push('El RUC del proveedor no se leyó bien. Elige el proveedor de la lista.');
   const issued = cleanDate(r.issue_date);
@@ -114,6 +126,7 @@ export function photoToInvoice(r: PhotoRead): PhotoInvoice {
   return {
     docType: r.doc_type, docSeries: (normalizeSeries(r.series) ?? '').slice(0, 10), docNumber: number, docIssueDate: issued,
     supplierRuc: isValidRuc(ruc) ? ruc : '', supplierName: r.supplier_name?.trim() ?? '',
-    lines, hasIgv: igv > 0, perception, payable, warnings,
+    customerDocument: (r.customer_document ?? '').replace(/\D/g, '').slice(0, 11),
+    lines, hasIgv: igvInside !== null, igv: igvInside, perception, payable, warnings,
   };
 }

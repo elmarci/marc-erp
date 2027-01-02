@@ -10,6 +10,7 @@ import {
 } from '@/components/erp';
 import { NewOrderModal } from './NewOrderModal';
 import { OrderRow } from './OrderRow';
+import { useConsignees } from './SupplierDocuments';
 import { RegisterPurchaseModal } from './RegisterPurchaseModal';
 import { SuggestOrderModal } from './SuggestOrderModal';
 import { printPurchaseReceipt } from './printing';
@@ -22,7 +23,7 @@ export const METHOD_USED_LABELS: Record<string, string> = {
 
 // Filtros de la lista: viven en el enlace (se pueden compartir y sobreviven a recargar).
 const FILTROS = {
-  q: '', est: '', pago: '', metodo: '', pend: '', desde: '', hasta: '', vdesde: '', vhasta: '', orden: 'createdAt:desc', p: '1',
+  q: '', cons: '', est: '', pago: '', metodo: '', pend: '', desde: '', hasta: '', vdesde: '', vhasta: '', orden: 'createdAt:desc', p: '1',
 };
 
 export function OrdersTab() {
@@ -38,6 +39,7 @@ export function OrdersTab() {
 
   const queryString = () => {
     const params = new URLSearchParams({ limit: '20' });
+    if (f.cons) params.set('consigneeId', f.cons);
     if (f.est) params.set('status', f.est);
     if (f.pago) params.set('paymentStatus', f.pago);
     if (f.metodo) params.set('methodUsed', f.metodo);
@@ -55,7 +57,7 @@ export function OrdersTab() {
   };
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['purchases', f.est, f.pago, f.metodo, f.pend, f.q, f.desde, f.hasta, f.vdesde, f.vhasta, f.orden, page],
+    queryKey: ['purchases', f.cons, f.est, f.pago, f.metodo, f.pend, f.q, f.desde, f.hasta, f.vdesde, f.vhasta, f.orden, page],
     queryFn: async () => {
       const params = queryString();
       params.set('page', String(page));
@@ -63,13 +65,23 @@ export function OrdersTab() {
         data: PurchaseOrder[];
         pagination: { total: number; totalPages: number };
         totals: { totalAmount: number; paidAmount: number };
+        byConsignee: Array<{ consigneeId: string | null; totalAmount: number; count: number }>;
       }>(`/purchases?${params}`)).data;
     },
   });
 
+  const { data: consignees } = useConsignees();
+  const consigneeName = (id: string) => id === 'none' ? 'Sin consignatario' : consignees?.find(c => c.id === id)?.name ?? '…';
+  // Solo el primer nombre y el primer apellido no alcanzan para distinguirlos: va completo.
+  const perConsignee = consignees?.length ? [
+    ...consignees.map(c => ({ id: c.id, name: c.name, total: data?.byConsignee.find(g => g.consigneeId === c.id)?.totalAmount ?? 0 })),
+    { id: 'none', name: 'Sin consignatario', total: data?.byConsignee.find(g => g.consigneeId === null)?.totalAmount ?? 0 },
+  ] : [];
+
   const statusOptions = Object.entries(STATUS_LABELS).filter(([k]) => !['PENDING_APPROVAL', 'APPROVED'].includes(k));
   const dateLabel = (d: string) => formatDate(`${d}T12:00:00-05:00`);
   const chips: FilterChip[] = [
+    f.cons && { key: 'cons', label: 'Consignatario', value: consigneeName(f.cons), onRemove: () => setFilter({ cons: '' }) },
     f.est && { key: 'est', label: 'Estado', value: STATUS_LABELS[f.est] ?? f.est, onRemove: () => setFilter({ est: '' }) },
     f.metodo && { key: 'metodo', label: 'Método', value: METHOD_USED_LABELS[f.metodo] ?? f.metodo, onRemove: () => setFilter({ metodo: '' }) },
     f.pend && { key: 'pend', label: 'Saldo', value: 'Solo con saldo pendiente', onRemove: () => setFilter({ pend: '' }) },
@@ -101,6 +113,15 @@ export function OrdersTab() {
             options={[['', 'Todas'], ...Object.entries(PAYMENT_STATUS_LABELS)] as [string, string][]} />}
           advancedCount={chips.length}
           advanced={<>
+            {!!consignees?.length && (
+              <Field label="Consignatario">
+                <select className={fieldCls} value={f.cons} onChange={e => setFilter({ cons: e.target.value })}>
+                  <option value="">Todos</option>
+                  {consignees.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  <option value="none">Sin consignatario</option>
+                </select>
+              </Field>
+            )}
             <Field label="Estado">
               <select className={fieldCls} value={f.est} onChange={e => setFilter({ est: e.target.value })}>
                 <option value="">Todos los estados</option>
@@ -143,6 +164,22 @@ export function OrdersTab() {
             <span className="text-ink-muted">Total <span className="font-medium tabular-nums text-ink">{formatCurrency(data.totals.totalAmount)}</span></span>
             <span className="text-ink-muted">Pagado <span className="font-medium tabular-nums text-ink">{formatCurrency(data.totals.paidAmount)}</span></span>
             <span className="text-ink-muted">Pendiente <span className={cn('font-medium tabular-nums', data.totals.totalAmount - data.totals.paidAmount > 0.009 ? 'text-bad-ink' : 'text-ink')}>{formatCurrency(data.totals.totalAmount - data.totals.paidAmount)}</span></span>
+          </div>
+        )}
+
+        {data && perConsignee.length > 0 && (
+          <div className="border-t border-line px-4 py-3">
+            <p className="mb-2 text-meta text-ink-muted">Comprado a nombre de cada consignatario{f.desde || f.hasta ? ' en las fechas elegidas' : ''}</p>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-5">
+              {perConsignee.map(c => (
+                <button key={c.id} type="button" aria-pressed={f.cons === c.id} onClick={() => setFilter({ cons: f.cons === c.id ? '' : c.id })}
+                  className={cn('flex min-h-11 items-center justify-between gap-3 rounded-ctl px-3 py-2 text-left text-table shadow-[inset_0_0_0_1px_hsl(var(--line))] hover:bg-ink/[0.03] xl:flex-col xl:items-start xl:gap-0.5',
+                    f.cons === c.id && 'bg-brand/5 shadow-[inset_0_0_0_1.5px_hsl(var(--brand))]')}>
+                  <span className="min-w-0 text-ink-muted">{c.name}</span>
+                  <span className="shrink-0 font-medium tabular-nums text-ink">{formatCurrency(c.total)}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
 

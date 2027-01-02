@@ -6,7 +6,7 @@ const line = (description: string, quantity: number, amount: number, o: Partial<
   ({ description, quantity, amount, code: null, unit: null, units_inside: null, unit_price: null, is_free: false, unsure: false, ...o });
 const read = (o: Partial<PhotoRead>): PhotoRead => ({
   is_purchase_document: true, several_documents: false, doc_type: 'BOLETA', series: 'B001', number: '0000123', issue_date: '2026-12-15',
-  currency: 'PEN', supplier_ruc: '20511925593', supplier_name: 'Proveedor', lines: [], taxable_base: null, igv: null, discount: null, total: null, perception: null, ...o,
+  currency: 'PEN', supplier_ruc: '20511925593', supplier_name: 'Proveedor', customer_document: null, lines: [], taxable_base: null, igv: null, discount: null, total: null, perception: null, ...o,
 });
 const sum = (ls: Array<{ total: number }>) => ls.reduce((s, l) => s + l.total, 0);
 
@@ -17,7 +17,7 @@ describe('photoToInvoice', () => {
       supplier_ruc: '20504208843', series: 'BH15', number: '01258434', igv: 8.07, taxable_base: 44.85, total: 52.92, perception: 1.06,
       lines: [line('CIELO AGUA 625 ml 15 pack', 2, 23.52, { unit: 'PK', units_inside: 15, unit_price: 11.76 }), line('CIELO AGUA 1000 ml 6 pack', 3, 29.4, { unit: 'PK', units_inside: 6, unit_price: 9.8 })],
     }));
-    expect(r).toMatchObject({ supplierRuc: '20504208843', docNumber: '1258434', payable: 52.92, perception: 1.06, hasIgv: true, warnings: [] });
+    expect(r).toMatchObject({ supplierRuc: '20504208843', docNumber: '1258434', payable: 52.92, perception: 1.06, hasIgv: true, igv: 8.07, warnings: [] });
     expect(r.lines.map((l) => [l.unitCode, l.packUnits, l.unsure])).toEqual([['PK', 15, false], ['PK', 6, false]]);
   });
   it('total leído con la percepción sumada', () => {
@@ -32,13 +32,14 @@ describe('photoToInvoice', () => {
   it('precio sin IGV con importe con IGV no se marca como duda', () => {
     const r = photoToInvoice(read({ total: 37.4, lines: [line('MILO', 1, 24.8, { unit_price: 21.017 }), line('GALLETA', 1, 12.6, { unit_price: 10.678 })] }));
     expect(r.lines.some((l) => l.unsure)).toBe(false);
-    expect(r.warnings).toEqual([]);
+    expect(r).toMatchObject({ warnings: [], hasIgv: true, igv: 5.71 });
   });
   it('bonificaciones en cero y descuento en el renglón', () => {
     const r = photoToInvoice(read({
       total: 82.1,
       lines: [line('BONIF GILLETTE', 1, 0, { unit_price: 3.75 }), line('BONIF SHAMPOO', 4, 0, { unit_price: 1, is_free: true }), line('GILLETTE TIRA', 1, 45, { unit: 'TIRA', units_inside: 12, unit_price: 46 }), line('ORAL B', 7, 37.1, { unit: 'UND', unit_price: 5.3 })],
     }));
+    expect(r).toMatchObject({ hasIgv: false, igv: null });
     expect(r.lines.map((l) => l.isBonus)).toEqual([true, true, false, false]);
     expect(r.warnings).toEqual([]);
     expect(r.lines.some((l) => l.unsure)).toBe(false);
