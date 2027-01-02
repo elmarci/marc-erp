@@ -47,6 +47,8 @@ interface CameraScannerProps {
   onDetected: (code: string) => Promise<boolean> | boolean | void;
   onClose: () => void;
   onCheckout?: () => void;
+  /** Fuera del POS (Compras): en vez del carrito muestra este resumen. */
+  summary?: { hint: string; text: string };
 }
 
 export function isCameraScanSupported() {
@@ -57,7 +59,7 @@ export function isCameraScanSupported() {
 
 type LastResult = { kind: 'ok'; name: string; price?: number } | { kind: 'error'; code: string } | null;
 
-export function CameraScanner({ onDetected, onClose, onCheckout }: CameraScannerProps) {
+export function CameraScanner({ onDetected, onClose, onCheckout, summary }: CameraScannerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const guideRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -342,21 +344,27 @@ export function CameraScanner({ onDetected, onClose, onCheckout }: CameraScanner
           'flex min-h-[44px] items-center justify-between gap-3 rounded-xl px-3 py-2 text-sm',
           last?.kind === 'error' ? 'bg-bad/25 text-white' : 'bg-white/10',
         )}>
-          {last == null && <span className="text-white/70">Apunta al código. Cada producto se suma solo al carrito.</span>}
+          {last == null && <span className="text-white/70">{summary?.hint ?? 'Apunta al código. Cada producto se suma solo al carrito.'}</span>}
           {last?.kind === 'ok' && (
             <>
               <span className="flex min-w-0 items-center gap-1.5 font-semibold"><Check className="size-4 shrink-0" /><span className="truncate">{last.name}</span></span>
-              {last.price != null && <span className="shrink-0 font-bold">{formatCurrency(last.price)}</span>}
+              {last.price != null && !summary && <span className="shrink-0 font-bold">{formatCurrency(last.price)}</span>}
             </>
           )}
           {last?.kind === 'error' && <span className="flex min-w-0 items-center gap-1.5"><X className="size-4 shrink-0" /><span className="truncate">No registrado: <span className="font-mono">{last.code}</span></span></span>}
         </div>
         <div className="flex gap-2">
+          {summary ? (
+            <button onClick={onClose} className="flex h-14 flex-1 items-center justify-between gap-3 rounded-xl bg-brand px-4 text-white active:bg-brand/90">
+              <span className="text-sm">{summary.text}</span><span className="text-lg font-bold">Listo</span>
+            </button>
+          ) : (
           <button onClick={onClose}
             className="h-14 flex-1 rounded-xl border border-white/30 px-3 text-left active:bg-white/10">
             <span className="block text-[11px] leading-tight text-white/60">{cartCount} en carrito · seguir</span>
             <span className="block text-lg font-black leading-tight">{formatCurrency(cartTotal)}</span>
           </button>
+          )}
           {onCheckout && (
             <button onClick={onCheckout} disabled={cartCount === 0}
               className="h-14 flex-1 rounded-xl bg-brand text-lg font-bold text-white active:bg-brand/90 disabled:opacity-40">

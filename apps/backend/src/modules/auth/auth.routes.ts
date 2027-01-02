@@ -16,6 +16,9 @@ const loginLimiter = rateLimit({
       message: `Demasiados intentos de inicio de sesión. Intente de nuevo en ${Math.round(env.RATE_LIMIT_WINDOW_MS / 60000)} minutos.`,
     },
   },
+  // Solo cuentan los intentos fallidos: en la tienda todos salen por la misma
+  // IP, y varias cajeras entrando bien no deben bloquear a la siguiente.
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
 });

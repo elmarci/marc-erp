@@ -73,7 +73,7 @@ export function NewOrderModal({ onClose, onCreated }: { onClose: () => void; onC
 
   // Escanear código de barras agrega directo el producto a la orden — no
   // hace falta buscarlo ni hacer clic en la lista de coincidencias.
-  const handleScanKeyDown = useBarcodeScan(() => setSearch(''), p => addProduct(p, scanUnits(p), true), scanMode);
+  const { handleKeyDown: handleScanKeyDown } = useBarcodeScan(() => setSearch(''), p => addProduct(p, scanUnits(p), true), scanMode);
 
   const updateItem = (idx: number, field: 'orderedQty' | 'unitCost', val: number) =>
     setItems(v => v.map((i, n) => n === idx ? { ...i, [field]: val } : i));

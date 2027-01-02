@@ -10,7 +10,7 @@ import { api, getErrorMessage } from '@/services/api';
 import { formatCurrency, cn } from '@/lib/utils';
 import { notifyMarginAlerts, type MarginAlert } from '@/lib/marginAlerts';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
-import { SupplierDocFields, docPayload, emptyDoc, docProblem, type SupplierDoc } from './SupplierDocuments';
+import { SupplierDocFields, docPayload, emptyDoc, docProblem, useConsignees, type SupplierDoc } from './SupplierDocuments';
 import { PaymentLeg, PaymentStatusPicker, legsMatch } from './payment';
 import { OrderDetail, Payer } from './types';
 
@@ -29,13 +29,15 @@ export function ReceiveOrderModal({ order, onClose, onReceived }: {
   const [notes, setNotes] = useState('');
   const [doc, setDoc] = useState<SupplierDoc>(() => ({
     ...emptyDoc(), docType: order.docType ?? '', docSeries: order.docSeries ?? '', docNumber: order.docNumber ?? '',
-    docIssueDate: order.docIssueDate ? order.docIssueDate.slice(0, 10) : '',
+    docIssueDate: order.docIssueDate ? order.docIssueDate.slice(0, 10) : '', consigneeId: order.consignee?.id ?? '',
   }));
-  const docIssue = docProblem(doc, order.supplier.taxId);
+  const { data: consignees } = useConsignees();
+  const docIssue = docProblem(doc, order.supplier.taxId)
+    ?? (consignees?.length && !doc.consigneeId ? 'Elige el consignatario: a nombre de quién salió la compra.' : null);
   const [scan, setScan] = useState('');
   const [bonusSearch, setBonusSearch] = useState('');
   const debouncedBonusSearch = useDebouncedValue(bonusSearch, 300);
-  const [payment, setPayment] = useState<{ paid: boolean; legs: PaymentLeg[] }>({ paid: true, legs: [{ amount: 0, method: 'CASH' }] });
+  const [payment, setPayment] = useState<{ paid: boolean; legs: PaymentLeg[] }>({ paid: true, legs: [{ amount: 0, method: '' }] });
   const receiptTotal = items.reduce((s, i) => s + (i.isBonus ? 0 : i.receivedQty * i.unitCost), 0);
 
   // Igual que en Registrar Compra: si esta orden ya viene financiada por un

@@ -2,22 +2,19 @@
 // proveedor y manejo del foco con el lector de código de barras.
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronUp, X } from 'lucide-react';
+import { isAxiosError } from 'axios';
 import { toast } from 'sonner';
-import { api } from '@/services/api';
+import { api, getErrorMessage } from '@/services/api';
 import { looksLikeScannedCode } from '@/lib/utils';
 import { errFeedback, okFeedback } from '@/modules/pos/scanHelpers';
 import { Input } from '@/components/ui/input';
 import { MoneyInput } from '@/components/ui/money-input';
 import { Field, Segmented, StatusBadge, fieldCls, invalidCls } from '@/components/erp';
-import { cn, formatCurrency } from '@/lib/utils';
+import { cn } from '@/lib/utils';
+import { costField, effQty, effUnitCost, priceChange, setPackMode, type DirectLine } from './lineMath';
 import { Product, SupplierCatalogItem } from './types';
 
-export interface DirectLine {
-  productId: string; name: string; isBulk: boolean; bulkUnit: string | null;
-  isBonus: boolean; quantity: string; unitCost: string;
-  useBulkEntry: boolean; sacks: string; weightPerSack: string; totalCost: string;
-  trackExpiry: boolean; batchNumber: string; expiryDate: string;
-}
+export type { DirectLine };
 
 /* ─── Catálogo del proveedor (opcional, colapsado) ─────────────────────── */
 // Antes se mostraba completo encima del formulario y, con proveedores de
@@ -134,105 +131,163 @@ export const scanUnits = (p: ScannedProduct) => (p.matchedPack && p.packSize && 
 // lecturas una por una, en orden, aunque lleguen muy seguidas. Quien recibe
 // el producto NO debe volver a limpiar el buscador: el lector ya puede estar
 // escribiendo el código siguiente y se perderían dígitos.
-export function useBarcodeScan(clearSearch: () => void, onProduct: (p: ScannedProduct) => void, mode: ScanMode) {
+export function useBarcodeScan(
+  clearSearch: () => void, onProduct: (p: ScannedProduct) => void, mode: ScanMode,
+  /** Código que no está en el catálogo. Sin esto, se avisa con un mensaje. */
+  onUnknown?: (code: string) => void,
+) {
   const onProductRef = useRef(onProduct);
   onProductRef.current = onProduct;
-  const chain = useRef<Promise<void>>(Promise.resolve());
-  return (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const onUnknownRef = useRef(onUnknown);
+  onUnknownRef.current = onUnknown;
+  const chain = useRef<Promise<unknown>>(Promise.resolve());
+
+  /** Busca un código y entrega el producto. true si se encontró. */
+  const scanCode = (code: string): Promise<boolean> => {
+    const job = chain.current.then(async () => {
+      try {
+        const product = await findByCode(code);
+        if (product) { onProductRef.current(product); return true; }
+        if (onUnknownRef.current) onUnknownRef.current(code);
+        else toast.error(`No se encontró ningún producto con código ${code}.`);
+      } catch (err) {
+        // Sin conexión no es lo mismo que "no existe": no ofrecer crearlo.
+        toast.error(`No se pudo buscar el código ${code}: ${getErrorMessage(err)}`);
+      }
+      return false;
+    });
+    chain.current = job;
+    return job;
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter') return;
     const value = e.currentTarget.value.trim();
     if (!looksLikeScannedCode(value)) return;
     e.preventDefault();
     clearSearch();
-    chain.current = chain.current.then(async () => {
-      try {
-        const res = await api.get<{ data: ScannedProduct }>(`/products/barcode/${encodeURIComponent(value)}`);
-        if (mode === 'continuous') okFeedback();
-        onProductRef.current(res.data.data);
-      } catch {
-        errFeedback();
-        toast.error(`No se encontró ningún producto con código ${value}.`);
-      }
-    });
+    void scanCode(value).then((ok) => { if (!ok) errFeedback(); else if (mode === 'continuous') okFeedback(); });
   };
+  return { handleKeyDown, scanCode };
 }
 
-export function DirectLineRow({ line: l, includeTax, qty, unitCost, onChange, onRemove, qtyRef, costRef, onQtyKeyDown, onCostKeyDown }: {
-  line: DirectLine; includeTax: boolean; qty: number; unitCost: number;
+async function findByCode(code: string): Promise<ScannedProduct | null> {
+  // UPC-A (12) y EAN-13 con 0 adelante son el mismo código.
+  const variants = /^\d{12}$/.test(code) ? [code, `0${code}`] : /^0\d{12}$/.test(code) ? [code, code.slice(1)] : [code];
+  for (const v of variants) {
+    try {
+      return (await api.get<{ data: ScannedProduct }>(`/products/barcode/${encodeURIComponent(v)}`)).data.data;
+    } catch (err) {
+      if (!isAxiosError(err) || err.response?.status !== 404) throw err;
+    }
+  }
+  return null;
+}
+
+export function DirectLineRow({ line: l, includeTax, lastPrice, onChange, onRemove, qtyRef, costRef, onQtyKeyDown, onCostKeyDown }: {
+  line: DirectLine; includeTax: boolean;
+  /** Último precio por unidad de este proveedor, para avisar si cambió. */
+  lastPrice: number | null;
   onChange: (patch: Partial<DirectLine>) => void; onRemove: () => void;
   qtyRef: (el: HTMLInputElement | null) => void; costRef: (el: HTMLInputElement | null) => void;
   onQtyKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void; onCostKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void;
 }) {
+  const perPackRef = useRef<HTMLInputElement>(null);
+  const qty = effQty(l);
+  const unitCost = effUnitCost(l);
+  const change = l.isBonus ? null : priceChange(l.paidUnitCost ?? unitCost, lastPrice);
+  const unit = l.isBulk ? l.bulkUnit ?? '' : 'und';
+  const setCost = (by: 'unit' | 'pack' | 'total', value: string) =>
+    onChange({ costBy: by, costTouched: true, paidUnitCost: undefined, ...(by === 'unit' ? { unitCost: value } : by === 'pack' ? { packCost: value } : { totalCost: value }) });
+  const withTax = includeTax ? ' con IGV' : '';
+  const totalField = (
+    <Field label="Total" className={l.useBulkEntry ? undefined : 'col-span-2 sm:col-span-1'}>
+      <MoneyInput size="sm" min={0} value={costField(l, 'total')} disabled={l.isBonus} aria-label={`Total de ${l.name}`}
+        onKeyDown={onCostKeyDown} onChange={e => setCost('total', e.target.value)} />
+    </Field>
+  );
+
   return (
     <div className={cn('flex flex-col gap-2 px-3 py-2.5', l.isBonus && 'bg-ok/[0.06]')}>
-    <div className="flex items-center gap-2">
-      <span className="min-w-0 flex-1 truncate text-body font-medium text-ink">{l.name}</span>
-      {l.isBulk && <StatusBadge tone="neutral">Granel · {l.bulkUnit}</StatusBadge>}
-      <Segmented size="sm" ariaLabel={`Tipo de línea de ${l.name}`} value={l.isBonus ? 'bonus' : 'buy'}
-        onChange={v => onChange({ isBonus: v === 'bonus' })}
-        options={[['buy', 'Compra'], ['bonus', 'Bonificación']]} />
-      <button type="button" aria-label={`Quitar ${l.name}`} onClick={onRemove}
-        className="tap grid size-8 shrink-0 place-items-center rounded-ctl text-ink-muted hover:bg-ink/[0.06] hover:text-ink">
-        <X className="size-4" />
-      </button>
+      <div className="flex items-start gap-2">
+        <span className="min-w-0 flex-1 text-body font-medium text-ink">{l.name}</span>
+        <button type="button" aria-label={`Quitar ${l.name}`} onClick={onRemove}
+          className="tap -my-1 grid size-8 shrink-0 place-items-center rounded-ctl text-ink-muted hover:bg-ink/[0.06] hover:text-ink">
+          <X className="size-4" />
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Segmented size="sm" ariaLabel={`Cómo viene ${l.name}`} value={l.useBulkEntry ? 'pack' : 'unit'}
+          onChange={v => onChange(setPackMode(l, v === 'pack'))}
+          options={l.isBulk ? [['unit', `Por ${l.bulkUnit || 'unidad'}`], ['pack', 'Por sacos']] : [['unit', 'Por unidad'], ['pack', 'Por cajas']]} />
+        <Segmented size="sm" ariaLabel={`Tipo de línea de ${l.name}`} value={l.isBonus ? 'bonus' : 'buy'}
+          onChange={v => onChange({ isBonus: v === 'bonus' })}
+          options={[['buy', 'Compra'], ['bonus', 'Bonificación']]} />
+        {l.isBulk && <StatusBadge tone="neutral">Granel · {l.bulkUnit}</StatusBadge>}
+      </div>
+
+      {l.useBulkEntry ? (
+        <>
+          <div className="grid grid-cols-2 items-end gap-2 sm:grid-cols-4">
+            <Field label={l.isBulk ? 'N° de sacos' : 'N° de cajas'}>
+              <input ref={qtyRef} type="number" min={0} className={fieldCls} value={l.sacks}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !(Number(l.weightPerSack) > 0)) { e.preventDefault(); perPackRef.current?.focus(); return; }
+                  onQtyKeyDown(e);
+                }}
+                onChange={e => onChange({ sacks: e.target.value })} />
+            </Field>
+            <Field label={l.isBulk ? `Trae cada uno (${l.bulkUnit})` : 'Unidades por caja'}>
+              <input ref={perPackRef} type="number" min={0} step={l.isBulk ? 0.01 : 1} value={l.weightPerSack}
+                className={cn(fieldCls, !(Number(l.weightPerSack) > 0) && invalidCls)} onKeyDown={onQtyKeyDown}
+                onChange={e => onChange({ weightPerSack: e.target.value })} />
+            </Field>
+            <Field label={`Costo por ${l.isBulk ? 'saco' : 'caja'}${withTax}`}>
+              <MoneyInput ref={costRef} size="sm" min={0} value={costField(l, 'pack')} disabled={l.isBonus}
+                onKeyDown={onCostKeyDown} onChange={e => setCost('pack', e.target.value)} />
+            </Field>
+            {totalField}
+          </div>
+          {qty > 0 && (
+            <p className="text-meta tabular-nums text-ink-muted">
+              Entran {qty.toLocaleString('es-PE', { maximumFractionDigits: 3 })} {unit}{!l.isBonus && ` × S/ ${unitCost.toFixed(4)} = S/ ${(qty * unitCost).toFixed(2)}`}
+            </p>
+          )}
+        </>
+      ) : (
+        <div className="grid grid-cols-2 items-end gap-2 sm:max-w-[520px] sm:grid-cols-3">
+          <Field label={`Cantidad${l.isBulk ? ` (${l.bulkUnit})` : ''}`}>
+            <input ref={qtyRef} type="number" min={0} step={l.isBulk ? 0.01 : 1}
+              className={fieldCls} value={l.quantity}
+              onKeyDown={onQtyKeyDown}
+              onChange={e => onChange({ quantity: e.target.value })} />
+          </Field>
+          <Field label={`Costo c/u${withTax}`}>
+            <MoneyInput ref={costRef} size="sm" min={0} value={costField(l, 'unit')} disabled={l.isBonus}
+              onKeyDown={onCostKeyDown} onChange={e => setCost('unit', e.target.value)} />
+          </Field>
+          {totalField}
+        </div>
+      )}
+
+      {change && lastPrice && (
+        <p className={cn('text-meta tabular-nums', change.up ? 'font-medium text-bad-ink' : 'text-ok-ink')}>
+          {change.up ? 'Subió' : 'Bajó'} {change.pct}%: la última vez costó S/ {lastPrice.toFixed(4).replace(/0{1,2}$/, '')} cada {l.isBulk ? unit : 'unidad'}.
+        </p>
+      )}
+
+      {l.trackExpiry && (
+        <div className="grid grid-cols-2 items-start gap-2 sm:grid-cols-[180px_1fr]">
+          <Field label="Vence" required error={!l.expiryDate ? 'Obligatorio' : undefined}>
+            <input type="date" value={l.expiryDate} onChange={e => onChange({ expiryDate: e.target.value })}
+              className={cn(fieldCls, !l.expiryDate && invalidCls)} />
+          </Field>
+          <Field label="N° de lote">
+            <input value={l.batchNumber} placeholder="Opcional" className={fieldCls}
+              onChange={e => onChange({ batchNumber: e.target.value })} />
+          </Field>
+        </div>
+      )}
     </div>
-
-    {l.isBulk && (
-      <button type="button" onClick={() => onChange({ useBulkEntry: !l.useBulkEntry })}
-        className="w-fit text-meta font-medium text-brand hover:underline">
-        {l.useBulkEntry ? 'Escribir la cantidad directamente' : 'Escribir por número de sacos o bultos'}
-      </button>
-    )}
-
-    {l.useBulkEntry ? (
-      <div className="grid grid-cols-2 items-end gap-2 sm:grid-cols-4">
-        <Field label="N° de sacos">
-          <input ref={qtyRef} type="number" min={0} className={fieldCls}
-            value={l.sacks} onChange={e => onChange({ sacks: e.target.value })} />
-        </Field>
-        <Field label={`Peso por saco (${l.bulkUnit})`}>
-          <input type="number" min={0} step={0.01} className={fieldCls}
-            value={l.weightPerSack} onChange={e => onChange({ weightPerSack: e.target.value })} />
-        </Field>
-        <Field label={l.isBonus ? 'Costo del lote (no aplica)' : 'Costo total del lote'}>
-          <MoneyInput size="sm" min={0} value={l.totalCost} disabled={l.isBonus}
-            onChange={e => onChange({ totalCost: e.target.value })} />
-        </Field>
-        <div className="pb-2 text-meta tabular-nums text-ink-muted">
-          = {qty.toLocaleString('es-PE', { maximumFractionDigits: 3 })} {l.bulkUnit} · S/ {unitCost.toFixed(4)} c/u
-        </div>
-      </div>
-    ) : (
-      <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2 sm:grid-cols-[140px_160px_1fr]">
-        <Field label={`Cantidad${l.isBulk ? ` (${l.bulkUnit})` : ''}`}>
-          <input ref={qtyRef} type="number" min={0} step={l.isBulk ? 0.01 : 1}
-            className={fieldCls} value={l.quantity}
-            onKeyDown={onQtyKeyDown}
-            onChange={e => onChange({ quantity: e.target.value })} />
-        </Field>
-        <Field label={includeTax ? 'Costo unitario con IGV' : 'Costo unitario'}>
-          <MoneyInput ref={costRef} size="sm" min={0} value={l.isBonus ? '0' : l.unitCost} disabled={l.isBonus}
-            onKeyDown={onCostKeyDown}
-            onChange={e => onChange({ unitCost: e.target.value })} />
-        </Field>
-        <div className="pb-2 text-right text-body font-semibold tabular-nums text-ink">
-          {l.isBonus ? <span className="text-ok-ink">Gratis</span> : formatCurrency(qty * unitCost)}
-        </div>
-      </div>
-    )}
-
-    {l.trackExpiry && (
-      <div className="grid grid-cols-2 items-end gap-2 sm:grid-cols-[180px_1fr]">
-        <Field label="Vence" required error={!l.expiryDate ? 'Obligatorio' : undefined}>
-          <input type="date" value={l.expiryDate} onChange={e => onChange({ expiryDate: e.target.value })}
-            className={cn(fieldCls, !l.expiryDate && invalidCls)} />
-        </Field>
-        <Field label="N° de lote">
-          <input value={l.batchNumber} placeholder="Opcional" className={fieldCls}
-            onChange={e => onChange({ batchNumber: e.target.value })} />
-        </Field>
-      </div>
-    )}
-  </div>
   );
 }

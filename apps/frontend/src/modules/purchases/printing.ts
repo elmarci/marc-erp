@@ -19,6 +19,7 @@ export function printPurchaseReceipt(order: OrderDetail) {
     <div class="line"></div>
     <div class="row"><span>Proveedor:</span><span>${order.supplier.businessName}</span></div>
     ${order.supplierInvoice ? `<div class="row"><span>Documento:</span><span>${order.supplierInvoice}</span></div>` : ''}
+    ${order.consignee ? `<div class="row"><span>Consignatario:</span><span>${order.consignee.name}</span></div>` : ''}
     <div class="row"><span>Fecha:</span><span>${new Date(order.createdAt).toLocaleString('es-PE')}</span></div>
     <div class="row"><span>Estado de pago:</span><span>${PAYMENT_STATUS_LABELS[order.paymentStatus] ?? order.paymentStatus}</span></div>
     <div class="line"></div>

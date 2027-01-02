@@ -27,6 +27,8 @@ export interface SupplierDocInput {
   text?: string | null;
   // RUC para guardar en el proveedor si todavía no lo tiene (factura).
   supplierTaxId?: string | null;
+  // A nombre de quién sale el comprobante.
+  consigneeId?: string | null;
 }
 
 interface DirectPurchaseItemInput {
@@ -36,6 +38,10 @@ interface DirectPurchaseItemInput {
   isBonus?: boolean;
   batchNumber?: string;
   expiryDate?: Date;
+  supplierSku?: string;
+  unitsPerPack?: number;
+  // Precio pagado por unidad sin contar lo que vino de regalo en la misma línea.
+  listUnitCost?: number;
 }
 
 export interface PurchasePaymentLeg {
@@ -65,6 +71,9 @@ export class PurchasesService {
     excludeOrderId?: string,
   ) {
     if (!doc) return {};
+    if (doc.consigneeId && !(await tx.consignee.findFirst({ where: { id: doc.consigneeId, isActive: true } }))) {
+      throw new NotFoundError('Consignatario');
+    }
     let series = normalizeSeries(doc.docSeries);
     let number = normalizeDocNumber(doc.docNumber);
     let type = doc.docType ?? null;
@@ -125,6 +134,8 @@ export class PurchasesService {
       docNumber: number,
       docIssueDate: doc.docIssueDate ?? null,
       supplierInvoice: text,
+      // Si no viene en el pedido, se deja el que tenía.
+      ...(doc.consigneeId !== undefined ? { consigneeId: doc.consigneeId } : {}),
     };
   }
 
@@ -148,12 +159,13 @@ export class PurchasesService {
   private buildOrdersWhere(filters: {
     status?: string; supplierId?: string; payerId?: string; paymentStatus?: string;
     search?: string; dateFrom?: Date; dateTo?: Date; dueFrom?: Date; dueTo?: Date;
-    amountMin?: number; amountMax?: number; onlyPending?: boolean; methodUsed?: string;
+    amountMin?: number; amountMax?: number; onlyPending?: boolean; methodUsed?: string; consigneeId?: string;
   }): Prisma.PurchaseOrderWhereInput {
     const where: Prisma.PurchaseOrderWhereInput = {};
     if (filters.status) where.status = filters.status as PurchaseOrderStatus;
     if (filters.supplierId) where.supplierId = filters.supplierId;
     if (filters.payerId) where.payerId = filters.payerId;
+    if (filters.consigneeId) where.consigneeId = filters.consigneeId === 'none' ? null : filters.consigneeId;
     if (filters.paymentStatus) where.paymentStatus = filters.paymentStatus as never;
     if (filters.dateFrom || filters.dateTo) {
       where.createdAt = {
@@ -199,18 +211,23 @@ export class PurchasesService {
   async listOrders(filters: {
     status?: string; supplierId?: string; payerId?: string; paymentStatus?: string;
     search?: string; dateFrom?: Date; dateTo?: Date; dueFrom?: Date; dueTo?: Date;
-    amountMin?: number; amountMax?: number; onlyPending?: boolean; methodUsed?: string;
+    amountMin?: number; amountMax?: number; onlyPending?: boolean; methodUsed?: string; consigneeId?: string;
     page: number; limit: number; sortBy?: 'createdAt' | 'totalAmount' | 'orderNumber'; sortOrder?: 'asc' | 'desc';
   }) {
     const where = this.buildOrdersWhere(filters);
     const sortBy = filters.sortBy ?? 'createdAt';
     const sortOrder = filters.sortOrder ?? 'desc';
 
-    const [data, total, aggregate] = await Promise.all([
+    // Las anuladas se listan, pero no suman a lo comprado.
+    const counted: Prisma.PurchaseOrderWhereInput = filters.status === 'CANCELLED' ? where : { AND: [where, { status: { not: 'CANCELLED' } }] };
+    const everyone = this.buildOrdersWhere({ ...filters, consigneeId: undefined });
+
+    const [data, total, aggregate, byConsignee] = await Promise.all([
       prisma.purchaseOrder.findMany({
         where,
         include: {
           supplier: { select: { businessName: true } },
+          consignee: { select: { name: true } },
           user: { select: { firstName: true, lastName: true } },
           _count: { select: { items: true } },
         },
@@ -219,7 +236,12 @@ export class PurchasesService {
         take: filters.limit,
       }),
       prisma.purchaseOrder.count({ where }),
-      prisma.purchaseOrder.aggregate({ where, _sum: { totalAmount: true, paidAmount: true } }),
+      prisma.purchaseOrder.aggregate({ where: counted, _sum: { totalAmount: true, paidAmount: true } }),
+      // Cuánto se compró a nombre de cada uno, con los demás filtros puestos.
+      prisma.purchaseOrder.groupBy({
+        by: ['consigneeId'], where: { AND: [everyone, { status: { not: 'CANCELLED' } }] },
+        _sum: { totalAmount: true }, _count: { _all: true },
+      }),
     ]);
 
     return {
@@ -229,6 +251,9 @@ export class PurchasesService {
         totalAmount: Number(aggregate._sum.totalAmount ?? 0),
         paidAmount: Number(aggregate._sum.paidAmount ?? 0),
       },
+      byConsignee: byConsignee.map((g) => ({
+        consigneeId: g.consigneeId, totalAmount: Number(g._sum.totalAmount ?? 0), count: g._count._all,
+      })),
     };
   }
 
@@ -236,7 +261,7 @@ export class PurchasesService {
   async exportOrders(filters: {
     status?: string; supplierId?: string; payerId?: string; paymentStatus?: string;
     search?: string; dateFrom?: Date; dateTo?: Date; dueFrom?: Date; dueTo?: Date;
-    amountMin?: number; amountMax?: number; onlyPending?: boolean; methodUsed?: string;
+    amountMin?: number; amountMax?: number; onlyPending?: boolean; methodUsed?: string; consigneeId?: string;
   }) {
     const where = this.buildOrdersWhere(filters);
 
@@ -244,6 +269,7 @@ export class PurchasesService {
       where,
       include: {
         supplier: { select: { businessName: true } },
+        consignee: { select: { name: true, documentNumber: true } },
         user: { select: { firstName: true, lastName: true } },
         _count: { select: { items: true } },
       },
@@ -325,6 +351,7 @@ export class PurchasesService {
       include: {
         supplier: true,
         payer: { select: { id: true, name: true, phone: true } },
+        consignee: { select: { id: true, name: true, documentNumber: true } },
         user: { select: { firstName: true, lastName: true } },
         approvedBy: { select: { firstName: true, lastName: true } },
         voidedBy: { select: { firstName: true, lastName: true } },
@@ -349,6 +376,34 @@ export class PurchasesService {
     });
     if (!order) throw new NotFoundError('Orden de compra');
     return { ...order, accountingState: getAccountingState(order) };
+  }
+
+  /**
+   * Última compra vigente a un proveedor, para repetirla en Registrar compra.
+   * Una línea por producto (gana la pagada sobre la bonificación) y sin los
+   * productos que ya no están a la venta.
+   */
+  async getLastPurchase(supplierId: string) {
+    const order = await prisma.purchaseOrder.findFirst({
+      where: { supplierId, voidedAt: null, status: { in: ['RECEIVED', 'PARTIALLY_RECEIVED'] } },
+      orderBy: [{ receivedDate: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }],
+      include: {
+        items: {
+          where: { receivedQty: { gt: 0 }, product: { deletedAt: null, status: 'ACTIVE', isMiscItem: false } },
+          include: { product: { select: { id: true, name: true, isBulk: true, bulkUnit: true, trackExpiry: true, packSize: true, costPrice: true } } },
+          orderBy: { isBonus: 'asc' },
+        },
+      },
+    });
+    if (!order) return null;
+    const seen = new Set<string>();
+    const items = order.items.filter((i) => !seen.has(i.productId) && seen.add(i.productId)).map((i) => ({
+      product: { ...i.product, costPrice: Number(i.product.costPrice) },
+      quantity: Number(i.receivedQty),
+      unitCost: Number(i.unitCost),
+      isBonus: i.isBonus,
+    }));
+    return { orderNumber: order.orderNumber, date: order.receivedDate ?? order.createdAt, igvIncluded: order.igvIncluded, items };
   }
 
   async createOrder(userId: string, data: {
@@ -823,7 +878,10 @@ export class PurchasesService {
    */
   private async applyPurchaseLine(
     tx: Prisma.TransactionClient,
-    input: { productId: string; quantity: number; unitCost: number; isBonus: boolean; taxFactor?: number },
+    input: {
+      productId: string; quantity: number; unitCost: number; isBonus: boolean; taxFactor?: number;
+      supplierSku?: string; unitsPerPack?: number; listUnitCost?: number;
+    },
     context: { userId: string; supplierId: string; referenceId: string; notes: string },
   ) {
     // Bloquea la fila del producto hasta terminar: el costo promedio se calcula
@@ -873,10 +931,17 @@ export class PurchasesService {
     // El catálogo de precios del proveedor no debe ensuciarse con
     // bonificaciones (costo forzado a 0) — solo se registra con líneas pagadas.
     if (!input.isBonus) {
+      // Código del proveedor y unidades por caja solo si vinieron en esta
+      // compra: así una compra por unidad no borra lo ya aprendido.
+      const price = input.listUnitCost ?? input.unitCost;
+      const learned = {
+        ...(input.supplierSku ? { supplierSku: input.supplierSku } : {}),
+        ...(input.unitsPerPack ? { unitsPerPack: input.unitsPerPack } : {}),
+      };
       await tx.supplierProduct.upsert({
         where: { supplierId_productId: { supplierId: context.supplierId, productId: input.productId } },
-        create: { supplierId: context.supplierId, productId: input.productId, price: input.unitCost, lastPurchaseAt: new Date() },
-        update: { price: input.unitCost, lastPurchaseAt: new Date() },
+        create: { supplierId: context.supplierId, productId: input.productId, price, lastPurchaseAt: new Date(), ...learned },
+        update: { price, lastPurchaseAt: new Date(), ...learned },
       });
     }
   }
@@ -1301,6 +1366,9 @@ export class PurchasesService {
           unitCost: item.unitCost,
           isBonus: item.isBonus ?? false,
           taxFactor: await this.orderTaxFactor({ subtotal, taxAmount, igvIncluded }),
+          supplierSku: item.supplierSku,
+          unitsPerPack: item.unitsPerPack,
+          listUnitCost: item.listUnitCost,
         }, {
           userId,
           supplierId: data.supplierId,
@@ -1891,6 +1959,12 @@ export class PurchasesService {
   }
 
   /* ─── Pagadores (terceros que pusieron el dinero de una compra) ─────────── */
+
+  async listConsignees() {
+    return prisma.consignee.findMany({
+      where: { isActive: true }, select: { id: true, name: true, documentNumber: true }, orderBy: { name: 'asc' },
+    });
+  }
 
   async listPayers() {
     const payers = await prisma.payer.findMany({

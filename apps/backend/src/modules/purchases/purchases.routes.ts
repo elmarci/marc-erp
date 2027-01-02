@@ -1,7 +1,12 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import multer from 'multer';
+import rateLimit from 'express-rate-limit';
 import { purchasesService, SUPPLIER_DOC_TYPES } from './purchases.service';
 import { supplierReturnsService, SUPPLIER_RETURN_REASONS } from './supplier-returns.service';
+import { matchInvoice } from './invoice-match.service';
+import { photoReadingEnabled, readInvoicePhotos } from './invoice-photo.service';
+import { ValidationError } from '../../utils/errors';
 import { inventoryAlertsService } from '../inventory/inventory-alerts.service';
 import { authenticate, authorizeMinRole } from '../../middleware/auth';
 import { sendExcel } from '../../utils/excel';
@@ -22,6 +27,7 @@ const docSchema = z.object({
   docNumber: z.string().max(20).nullable().optional(),
   docIssueDate: z.coerce.date().nullable().optional(),
   supplierTaxId: z.string().max(11).nullable().optional(),
+  consigneeId: z.string().uuid().nullable().optional(),
 }).optional();
 
 const listFiltersSchema = z.object({
@@ -37,6 +43,8 @@ const listFiltersSchema = z.object({
   amountMin: z.coerce.number().min(0).optional(),
   amountMax: z.coerce.number().min(0).optional(),
   onlyPending: z.coerce.boolean().optional(),
+  // 'none' = compras sin consignatario.
+  consigneeId: z.union([z.literal('none'), z.string().uuid()]).optional(),
   methodUsed: z.enum(['CASH', 'YAPE', 'PLIN', 'TRANSFER', 'DEBIT_CARD', 'CREDIT_CARD', 'OTHER', 'CREDITO_PAGADOR', 'MIXTO', 'SIN_PAGO']).optional(),
 });
 
@@ -101,6 +109,8 @@ router.get('/export', async (req: Request, res: Response, next: NextFunction) =>
       { header: 'Percepción', key: 'perceptionAmount', width: 12 },
       { header: 'Total', key: 'totalAmount', width: 12 },
       { header: 'Factura proveedor', key: 'supplierInvoice', width: 18 },
+      { header: 'Consignatario', key: 'consignee', width: 30 },
+      { header: 'DNI consignatario', key: 'consigneeDoc', width: 16 },
       { header: 'Registrado por', key: 'user', width: 20 },
     ], orders.map((o) => ({
       orderNumber: o.orderNumber,
@@ -116,6 +126,8 @@ router.get('/export', async (req: Request, res: Response, next: NextFunction) =>
       perceptionAmount: Number(o.perceptionAmount),
       totalAmount: Number(o.totalAmount),
       supplierInvoice: o.supplierInvoice ?? '',
+      consignee: o.consignee?.name ?? '',
+      consigneeDoc: o.consignee?.documentNumber ?? '',
       user: `${o.user.firstName} ${o.user.lastName}`,
     })));
   } catch (err) { next(err); }
@@ -156,6 +168,67 @@ router.get('/suppliers/:supplierId/statement', async (req: Request, res: Respons
   } catch (err) { next(err); }
 });
 
+router.get('/suppliers/:supplierId/last-purchase', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await purchasesService.getLastPurchase(req.params.supplierId);
+    res.json({ success: true, data: result });
+  } catch (err) { next(err); }
+});
+
+// Foto de la boleta → proveedor, productos y montos para revisar. No guarda nada.
+const MAX_PHOTOS = 4;
+const photoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 12 * 1024 * 1024, files: MAX_PHOTOS },
+  fileFilter: (_req, file, cb) => {
+    if (!/^image\/(png|jpe?g|webp)$/.test(file.mimetype)) { cb(new ValidationError('La foto debe ser JPG, PNG o WEBP.')); return; }
+    cb(null, true);
+  },
+}).array('photos', MAX_PHOTOS);
+// Cada lectura cuesta: tope por usuario para que un error no gaste de más.
+const photoLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (req) => req.user!.sub,
+  message: { success: false, error: { code: 'RATE_LIMIT', message: 'Se leyeron muchas boletas en la última hora. Espera un poco o registra a mano.' } },
+});
+
+router.get('/invoice-photo', authorizeMinRole('WAREHOUSE'), (_req: Request, res: Response) => {
+  res.json({ success: true, data: { enabled: photoReadingEnabled() } });
+});
+
+router.post('/invoice-photo', authorizeMinRole('WAREHOUSE'), photoLimiter, (req: Request, res: Response, next: NextFunction) => {
+  photoUpload(req, res, (err: unknown) => {
+    if (!err) { next(); return; }
+    next(err instanceof multer.MulterError
+      ? new ValidationError(err.code === 'LIMIT_FILE_SIZE' ? 'La foto pesa más de 12 MB.' : `Sube como máximo ${MAX_PHOTOS} fotos por boleta.`) : err);
+  });
+}, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+    if (files.length === 0) throw new ValidationError('Falta la foto de la boleta.');
+    res.json({ success: true, data: await readInvoicePhotos(files.map((f) => f.buffer)) });
+  } catch (err) { next(err); }
+});
+
+// Factura electrónica (XML) ya leída en el navegador: reconoce al proveedor
+// por RUC y cada línea contra el catálogo. No guarda nada.
+router.post('/match-invoice', authorizeMinRole('WAREHOUSE'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const data = z.object({
+      supplierId: z.string().uuid().optional(),
+      ruc: z.string().max(15).nullable().optional(),
+      docSeries: z.string().max(10).nullable().optional(),
+      docNumber: z.string().max(20).nullable().optional(),
+      lines: z.array(z.object({
+        sku: z.string().max(200).nullable().optional(),
+        barcode: z.string().max(200).nullable().optional(),
+        description: z.string().max(1000),
+      })).min(1).max(500),
+    }).parse(req.body);
+    res.json({ success: true, data: await matchInvoice(data) });
+  } catch (err) { next(err); }
+});
+
 router.post('/suppliers/:supplierId/pay', authorizeMinRole('WAREHOUSE'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { legs, reference, notes } = payAmountSchema.parse(req.body);
@@ -172,6 +245,13 @@ router.post('/payment-batches/:batchId/revert', authorizeMinRole('SUPERVISOR'), 
     const { reason } = z.object({ reason: z.string().min(3, 'Indica el motivo de la reversión.') }).parse(req.body);
     const result = await purchasesService.revertSupplierPaymentBatch(req.params.batchId, req.user!.sub, reason);
     res.json({ success: true, data: result });
+  } catch (err) { next(err); }
+});
+
+// Consignatarios: a nombre de quién sale el comprobante. Antes de "/:id".
+router.get('/consignees', authorizeMinRole('WAREHOUSE'), async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json({ success: true, data: await purchasesService.listConsignees() });
   } catch (err) { next(err); }
 });
 
@@ -395,7 +475,7 @@ router.post('/:id/receive', authorizeMinRole('WAREHOUSE'), async (req: Request, 
     }).parse(req.body);
 
     // El comprobante suele llegar con la mercadería.
-    if (doc && (doc.docSeries || doc.docNumber || doc.docType)) {
+    if (doc && (doc.docSeries || doc.docNumber || doc.docType || doc.consigneeId)) {
       await purchasesService.updateDocument(req.params.id, doc);
     }
     const receipt = await purchasesService.receiveOrder(
@@ -443,6 +523,10 @@ router.post('/direct', authorizeMinRole('WAREHOUSE'), async (req: Request, res: 
         isBonus: z.boolean().optional(),
         batchNumber: z.string().optional(),
         expiryDate: z.coerce.date().optional(),
+        // Lo que se recuerda de este proveedor para la próxima compra.
+        listUnitCost: z.coerce.number().positive().optional(),
+        supplierSku: z.string().trim().max(60).optional(),
+        unitsPerPack: z.coerce.number().int().min(2).max(100000).optional(),
       })).min(1),
       payment: paymentSchema,
       // Si un pagador financió toda o parte de esta compra — ver Payer en el

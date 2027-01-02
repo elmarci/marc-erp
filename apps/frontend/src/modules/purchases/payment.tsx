@@ -31,7 +31,7 @@ export function legsSum(legs: PaymentLeg[]) {
 }
 
 export function legsMatch(legs: PaymentLeg[], total: number) {
-  return legs.length > 0 && legs.every(l => l.amount > 0) && Math.abs(legsSum(legs) - total) <= 0.01;
+  return legs.length > 0 && legs.every(l => l.amount > 0 && !!l.method) && Math.abs(legsSum(legs) - total) <= 0.01;
 }
 
 export function PaymentLegsEditor({ total, legs, onChange }: {
@@ -43,8 +43,19 @@ export function PaymentLegsEditor({ total, legs, onChange }: {
   const updateLeg = (idx: number, patch: Partial<PaymentLeg>) =>
     onChange(legs.map((l, i) => i === idx ? { ...l, ...patch } : l));
 
+  const only = legs.length === 1 ? legs[0] : null;
+
   return (
     <div className="flex flex-col gap-2">
+      {only && (
+        <div className="flex flex-col gap-1.5 pb-1">
+          <span className={cn('text-table font-medium', only.method ? 'text-ink' : 'text-bad-ink')}>{only.method ? 'Método de pago' : 'Elige el método de pago'}</span>
+          <Segmented size="md" ariaLabel="Método de pago" className="w-full sm:w-80"
+            value={only.method === 'CREDIT_CARD' ? 'DEBIT_CARD' : only.method}
+            onChange={(method) => updateLeg(0, { method, cashSessionId: undefined })}
+            options={[['CASH', 'Efectivo'], ['YAPE', 'Yape'], ['DEBIT_CARD', 'Tarjeta']]} />
+        </div>
+      )}
       {legs.map((leg, idx) => (
         <div key={idx} className="grid grid-cols-[112px_1fr_auto] items-center gap-2 sm:grid-cols-[120px_150px_1fr_auto]">
           <MoneyInput size="sm" min={0} value={leg.amount} aria-label="Monto"
@@ -52,6 +63,7 @@ export function PaymentLegsEditor({ total, legs, onChange }: {
             onChange={e => updateLeg(idx, { amount: Number(e.target.value) })} />
           <select className={cn(fieldCls, 'h-9')} value={leg.method} aria-label="Medio de pago"
             onChange={e => updateLeg(idx, { method: e.target.value, cashSessionId: undefined })}>
+            {!leg.method && <option value="">Elegir método</option>}
             {Object.entries(PAYMENT_METHOD_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
           {leg.method === 'CASH' ? (
@@ -60,7 +72,9 @@ export function PaymentLegsEditor({ total, legs, onChange }: {
               <option value="">Caja General</option>
               {openSessions.map(s => <option key={s.cashSessionId} value={s.cashSessionId}>{s.label}</option>)}
             </select>
-          ) : <span className="hidden sm:block" />}
+          ) : leg.method === 'DEBIT_CARD' || leg.method === 'CREDIT_CARD'
+            ? <span className="col-span-2 text-meta text-ink-muted sm:col-span-1">Sale de la cuenta POS / Tarjeta</span>
+            : <span className="hidden sm:block" />}
           {legs.length > 1 ? (
             <button type="button" aria-label="Quitar forma de pago"
               className="tap grid size-8 place-items-center rounded-ctl text-ink-muted hover:bg-ink/[0.06] hover:text-ink"
@@ -96,7 +110,7 @@ export function PaymentStatusPicker({ paid, legs, total, onChange, title = '¿C�
       </div>
       <Segmented ariaLabel={title} value={paid ? 'paid' : 'credit'}
         onChange={(v) => onChange(v === 'paid'
-          ? { paid: true, legs: legs.length ? legs : [{ amount: total, method: 'CASH' }] }
+          ? { paid: true, legs: legs.length ? legs : [{ amount: total, method: '' }] }
           : { paid: false, legs })}
         options={[['paid', 'Pagado ahora'], ['credit', 'A crédito']]} />
       {paid && <PaymentLegsEditor total={total} legs={legs} onChange={l => onChange({ paid: true, legs: l })} />}

@@ -59,6 +59,7 @@ services:
       CORS_ORIGIN: ${FRONTEND_URL}
       BCRYPT_ROUNDS: ${BCRYPT_ROUNDS:-12}
       LOG_LEVEL: info
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     volumes:
       - uploads_data:/app/uploads
       - backups_data:/app/backups
