@@ -8,7 +8,7 @@ import { formatCurrency, formatCost, cn, looksLikeScannedCode, todayLimaDateStri
 import { notifyMarginAlerts, type MarginAlert } from '@/lib/marginAlerts';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { SupplierDocFields, consigneeByDocument, emptyDoc, docPayload, docProblem, useConsignees, type SupplierDoc } from './SupplierDocuments';
-import { PaymentLeg, PaymentLegsEditor, PaymentStatusPicker, legsMatch, legsSum } from './payment';
+import { PaymentLeg, PaymentLegsEditor, PaymentStatusPicker, legsMatch, legsSum, paymentToSend } from './payment';
 import { Btn, Field, Modal, Panel, Segmented, Toggle, fieldCls, useConfirm } from '@/components/erp';
 import { useFormDraft } from '@/hooks/useFormDraft';
 import { LastPurchase, OrderDetail, Payer, Product, Supplier, SupplierCatalogItem } from './types';
@@ -297,7 +297,7 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
         batchNumber: l.trackExpiry && l.batchNumber ? l.batchNumber : undefined,
         expiryDate: l.trackExpiry && l.expiryDate ? new Date(`${l.expiryDate}T12:00:00`).toISOString() : undefined,
       })),
-      payment: (payerMode && payTarget === 0) ? undefined : payment,
+      payment: (payerMode && payTarget === 0) ? undefined : paymentToSend(payment),
     }),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['purchases'] });
