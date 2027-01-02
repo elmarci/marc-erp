@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addUnits, costField, effQty, effUnitCost, guessPhotoUnits, guessUnits, lineTotal, mergeLines, newLine, priceChange, setPackMode } from './lineMath';
+import { addUnits, costField, effQty, effUnitCost, guessPhotoUnits, guessUnits, lineTotal, mergeLines, newLine, priceChange, setPackMode, supplierCode } from './lineMath';
 
 const p = { id: 'a', name: 'Galleta', packSize: 24 };
 const line = (o = {}) => ({ ...newLine(p, { cost: 2 }), ...o });
@@ -85,5 +85,18 @@ describe('guessPhotoUnits', () => {
   });
   it('manda lo aprendido del proveedor', () => {
     expect(guessPhotoUnits({ unitCode: 'PK', packUnits: 6 }, 24, { ...p, lastPrice: 2, unitsPerPack: 12 }).units).toBe(12);
+  });
+});
+
+describe('supplierCode', () => {
+  it('usa el código del proveedor si lo imprime', () => expect(supplierCode({ sku: ' 608462 ', description: 'X' })).toBe('608462'));
+  it('sin código recuerda el texto, sin importar tildes, espacios ni signos', () => {
+    const a = supplierCode({ sku: null, description: 'GALL. Limón  CJ x 56UN' });
+    expect(a).toBe('TXT:GALLLIMONCJX56UN');
+    expect(supplierCode({ description: 'gall limon cj X 56 un' })).toBe(a);
+  });
+  it('cabe en el campo de la base y queda vacío si no hay texto', () => {
+    expect(supplierCode({ description: 'A'.repeat(200) })).toHaveLength(60);
+    expect(supplierCode({ description: ' - ' })).toBe('');
   });
 });

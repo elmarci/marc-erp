@@ -166,6 +166,17 @@ export function guessUnits(code: string, price: number, p: { lastPrice: number |
   return { units: 1 };
 }
 
+/**
+ * Con qué se recuerda un renglón para la próxima boleta del mismo proveedor:
+ * su código o, si el proveedor no imprime códigos, el texto del renglón.
+ */
+export function supplierCode(line: { sku?: string | null; description: string }): string {
+  const sku = line.sku?.trim();
+  if (sku) return sku.slice(0, 60);
+  const text = line.description.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, '');
+  return text ? `TXT:${text}`.slice(0, 60) : '';
+}
+
 /** Igual, para un renglón leído de una foto: la descripción ya dice cuánto trae ("15 pack"). */
 export function guessPhotoUnits(line: { unitCode: string; packUnits?: number | null }, price: number, p: Parameters<typeof guessUnits>[2]): ReturnType<typeof guessUnits> {
   const hint = line.packUnits;

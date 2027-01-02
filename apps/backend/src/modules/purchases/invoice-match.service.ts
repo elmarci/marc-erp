@@ -69,12 +69,14 @@ export async function matchInvoice(input: InvoiceMatchInput) {
   };
 
   const lines = input.lines.map((line) => {
+    let sameSku: typeof products = [];
     const sku = line.sku?.trim().toUpperCase();
     if (sku) {
       const ids = catalog.filter((c) => c.supplierSku?.trim().toUpperCase() === sku).map((c) => c.productId);
       const known = products.filter((p) => ids.includes(p.id));
       // Un código repetido en dos productos no decide nada: se pregunta.
       if (known.length === 1) return { matchedBy: 'sku' as const, product: view(known[0]), suggestions: [] };
+      sameSku = known;
     }
     // Algunos proveedores ponen el código de barras en su propio código.
     const codes = [line.barcode, line.sku].flatMap((c) => (c ? barcodeVariants(c) : [])).filter((c) => /^\d{8,14}$/.test(c));
@@ -88,9 +90,10 @@ export async function matchInvoice(input: InvoiceMatchInput) {
       .map(({ p, tokens: t }) => ({ p, base: nameSimilarity(tokens, t), bonus: byCatalog.has(p.id) ? 0.1 : 0 }))
       .filter((s) => s.base >= MIN_SIMILARITY)
       .sort((a, b) => (b.base + b.bonus) - (a.base + a.bonus))
-      .slice(0, MAX_SUGGESTIONS)
-      .map((s) => view(s.p));
-    return { matchedBy: null, product: null, suggestions };
+      .map((s) => s.p);
+    // Primero los que ya se asociaron a ese código, después los parecidos.
+    const ordered = [...new Set([...sameSku, ...suggestions])].slice(0, MAX_SUGGESTIONS).map(view);
+    return { matchedBy: null, product: null, suggestions: ordered };
   });
 
   return { supplier, duplicateOf: duplicate?.orderNumber ?? null, lines };

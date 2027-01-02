@@ -1,20 +1,22 @@
 // Factura electrónica (XML) → compra. Reconoce proveedor y productos; lo que
 // no conoce lo pregunta una vez y queda recordado al registrar la compra.
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check as CheckIcon, Plus, Search } from 'lucide-react';
+import { Check as CheckIcon, Plus, ScanBarcode } from 'lucide-react';
 import { toast } from 'sonner';
 import { Btn, EmptyState, Field, Modal, fieldCls, invalidCls } from '@/components/erp';
-import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { api, getErrorMessage } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
 import { cn, formatCurrency } from '@/lib/utils';
 import type { InvoiceXml, InvoiceXmlLine } from './invoiceXml';
-import { guessPhotoUnits, mergeLines, newLine, unitLabel, type DirectLine } from './lineMath';
+import { guessPhotoUnits, mergeLines, newLine, supplierCode, unitLabel, type DirectLine } from './lineMath';
+import { InvoiceScanBar, type ScanFeedback } from './InvoiceScanBar';
 import { MoneyBreakdown } from './MoneyBreakdown';
+import { findByCode } from './purchaseLines';
 import { QuickProductModal } from './QuickProductModal';
 import { DOC_TYPE_LABELS, isValidRuc } from './SupplierDocuments';
 import type { Product, Supplier } from './types';
+import { okFeedback, errFeedback } from '@/modules/pos/scanHelpers';
 
 interface MatchedProduct {
   id: string; name: string; barcode: string | null; isBulk: boolean; bulkUnit: string | null; trackExpiry: boolean;
@@ -31,7 +33,7 @@ interface Choice { product?: MatchedProduct | null; units?: string; skip?: boole
 export interface ImportedInvoice { supplierId: string; invoice: InvoiceXml; lines: DirectLine[] }
 
 const fromProduct = (p: Product): MatchedProduct => ({
-  id: p.id, name: p.name, barcode: p.barcode, isBulk: !!p.isBulk, bulkUnit: p.bulkUnit ?? null, trackExpiry: !!p.trackExpiry,
+  id: p.id, name: p.name, barcode: p.barcode ?? null, isBulk: !!p.isBulk, bulkUnit: p.bulkUnit ?? null, trackExpiry: !!p.trackExpiry,
   costPrice: Number(p.costPrice), packSize: p.packSize ?? null, lastPrice: null, unitsPerPack: null,
 });
 
@@ -42,7 +44,11 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
   const canCreateSupplier = useAuthStore((s) => s.hasMinRole('SUPERVISOR'));
   const [pickedSupplier, setPickedSupplier] = useState('');
   const [choices, setChoices] = useState<Record<number, Choice>>({});
-  const [creating, setCreating] = useState<number | null>(null);
+  const [creating, setCreating] = useState<{ row: number; barcode?: string } | null>(null);
+  // Renglón que tocó la persona para asociarlo; si no, va al primero que falta.
+  const [pinned, setPinned] = useState<number | null>(null);
+  const [feedback, setFeedback] = useState<ScanFeedback | null>(null);
+  const scanRef = useRef<HTMLInputElement>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   // De una foto se puede leer mal un número: se corrige aquí mismo.
   const fromPhoto = !!invoice.photos;
@@ -53,7 +59,7 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
     queryFn: async () => (await api.post<{ data: MatchResult }>('/purchases/match-invoice', {
       supplierId: pickedSupplier || undefined, ruc: invoice.supplierRuc.slice(0, 15),
       docSeries: invoice.docSeries.slice(0, 10), docNumber: invoice.docNumber.slice(0, 20),
-      lines: invoice.lines.map((l) => ({ sku: l.sku?.slice(0, 200), barcode: l.barcode?.slice(0, 200), description: l.description.slice(0, 1000) })),
+      lines: invoice.lines.map((l) => ({ sku: supplierCode(l), barcode: l.barcode?.slice(0, 200), description: l.description.slice(0, 1000) })),
     })).data.data,
     placeholderData: (prev) => prev,
     gcTime: 0, retry: 1,
@@ -87,6 +93,77 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
 
   const setChoice = (i: number, patch: Choice) => setChoices((v) => ({ ...v, [i]: { ...v[i], ...patch } }));
   const pending = rows.filter((r) => !r.done).length;
+  const toLink = rows.filter((r) => !r.skip && !r.product).length;
+  const firstToLink = rows.findIndex((r) => !r.skip && !r.product);
+  const active = pinned ?? (firstToLink >= 0 ? firstToLink : null);
+
+  // Las lecturas llegan seguidas: cada una decide con lo último, no con lo
+  // que había cuando empezó.
+  const live = useRef({ rows, pinned, active });
+  live.current = { rows, pinned, active };
+  const focusScan = () => { if (window.matchMedia('(pointer: fine)').matches) scanRef.current?.focus(); };
+
+  const link = (i: number, product: MatchedProduct) => {
+    setChoice(i, { product, units: undefined, skip: false });
+    setPinned(null);
+    live.current = { ...live.current, pinned: null, rows: live.current.rows.map((r, n) => (n === i ? { ...r, product } : r)) };
+    const next = live.current.rows.findIndex((r) => !r.skip && !r.product);
+    live.current.active = next >= 0 ? next : null;
+    setFeedback({ kind: 'ok', paper: invoice.lines[i].description, name: product.name });
+    focusScan();
+  };
+
+  /** Producto pistoleado: ¿a qué renglón va? true si se asoció. */
+  const linkScanned = (product: MatchedProduct): boolean => {
+    const { rows: now, pinned: picked, active: current } = live.current;
+    let target = picked;
+    if (target === null) {
+      const open = now.map((r, n) => ({ r, n })).filter(({ r }) => !r.skip && !r.product);
+      const likely = open.filter(({ r }) => r.suggestions.some((s) => s.id === product.id)).map(({ n }) => n);
+      const already = now.find((r) => !r.skip && r.product?.id === product.id);
+      if (current !== null && likely.includes(current)) target = current;
+      else if (likely.length === 1) target = likely[0];
+      else if (already) {
+        setFeedback({ kind: 'info', text: `${product.name} ya está asociado a "${already.line.description}". Si también es otro renglón, toca ese renglón y vuelve a pistolear.` });
+        return false;
+      } else target = current;
+    }
+    if (target === null) {
+      setFeedback({ kind: 'info', text: 'Ya están todos asociados. Para cambiar uno, toca "Cambiar" en ese renglón y pistolea.' });
+      return false;
+    }
+    link(target, product);
+    return true;
+  };
+
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const scanCode = (code: string): Promise<boolean> => {
+    const job = queue.current.then(async () => {
+      try {
+        const p = await findByCode(code);
+        if (p) return linkScanned(fromProduct(p));
+        setFeedback({ kind: 'unknown', code });
+      } catch (err) { setFeedback({ kind: 'info', text: `No se pudo buscar el código ${code}: ${getErrorMessage(err)}` }); }
+      return false;
+    });
+    queue.current = job;
+    return job;
+  };
+  const scan = (code: string) => { void scanCode(code).then((ok) => (ok ? okFeedback() : errFeedback())); };
+
+  // Si el cursor quedó en un número y se pistolea, el código no debe quedar
+  // escrito como cantidad o costo: se deshace y se toma como lectura.
+  const beforeEdit = useRef(choices);
+  const onNumberKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    const digits = e.currentTarget.value.match(/\d{8,}$/)?.[0];
+    if (!digits) { focusScan(); return; }
+    e.preventDefault();
+    setChoices(beforeEdit.current);
+    scan(digits.slice(-13));
+    focusScan();
+  };
+  const numberProps = { onKeyDown: onNumberKey, onFocus: (e: React.FocusEvent<HTMLInputElement>) => { beforeEdit.current = choices; e.currentTarget.select(); } };
   const recognized = rows.filter((r) => r.done && !r.skip).length;
   const skippedTotal = rows.reduce((s, r) => s + (r.skip ? r.line.total : 0), 0);
   const readSum = rows.reduce((s, r) => s + r.line.total, 0);
@@ -114,7 +191,7 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
       description={`${invoice.supplierName || 'Proveedor'} · RUC ${invoice.supplierRuc || 'sin dato'} · ${formatCurrency(invoice.payable)}`}
       footer={<>
         <span className="mr-auto text-table text-ink-muted">
-          {pending > 0 ? <>Faltan <span className="font-medium text-ink">{pending}</span> por identificar</>
+          {pending > 0 ? <>Faltan <span className="font-medium text-ink">{pending}</span> por completar</>
             : `${recognized} ${recognized === 1 ? 'renglón listo' : 'renglones listos'}`}
         </span>
         <Btn onClick={onClose}>Cancelar</Btn>
@@ -168,52 +245,85 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
             [`Total de la ${word}`, invoice.payable + invoice.perception],
           ]} check={{ label: 'Suma de los productos', value: readSum, expected: invoice.payable, tolerance: 0.05 + 0.01 * rows.length }} />
 
+          <InvoiceScanBar inputRef={scanRef} total={rows.length} left={toLink}
+            target={active !== null ? { text: rows[active].line.description, detail: `${rows[active].line.quantity} ${unitLabel(rows[active].line.unitCode)}` } : null}
+            feedback={feedback} onScan={scan} onCameraScan={scanCode}
+            onPick={(p) => { if (active !== null) link(active, fromProduct(p)); }}
+            onCreate={(barcode) => { if (active !== null) setCreating({ row: active, barcode }); }} />
+
           <div className="divide-y divide-line rounded-srf shadow-[0_0_0_1px_hsl(var(--line))]">
             {rows.map((r, i) => (
-              <div key={i} className={cn('grid gap-2 px-3 py-3 md:grid-cols-2 md:gap-4', r.skip && 'opacity-60')}>
+              <div key={i} aria-current={i === active || undefined}
+                className={cn('grid gap-2 px-3 py-3 md:grid-cols-2 md:gap-4', r.skip && 'opacity-60', i === active && 'bg-brand/5 shadow-[inset_3px_0_0_hsl(var(--brand))]')}>
                 <div className="min-w-0">
-                  <p className="text-table font-medium text-ink">{r.line.description}</p>
-                  {fromPhoto && !r.skip && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-meta md:gap-2 text-ink-muted">
-                      <input type="number" min={0} step="any" inputMode="decimal" value={r.quantityInput} aria-label={`Cantidad de ${r.line.description}`}
+                  {r.skip ? (
+                    <div className="flex items-start justify-between gap-2 text-table text-ink-muted">
+                      <span>{r.line.description}<span className="block text-meta">No se registra</span></span>
+                      <LinkBtn onClick={() => setChoice(i, { skip: false })}>Deshacer</LinkBtn>
+                    </div>
+                  ) : r.product ? (
+                    <div className="flex items-start gap-2">
+                      <CheckIcon className="mt-0.5 size-4 shrink-0 text-ok-ink" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-table font-medium text-ink">{r.product.name}</p>
+                        <p className="text-meta text-ink-muted">{r.product.barcode ? <span className="font-mono text-ink">{r.product.barcode}</span> : 'Sin código de barras'}</p>
+                        <p className="mt-0.5 text-meta text-ink-muted">En la {word}: {r.line.description}{r.line.sku && ` · Cód. ${r.line.sku}`}</p>
+                      </div>
+                      <LinkBtn onClick={() => { setChoice(i, { product: null, units: undefined }); setPinned(i); focusScan(); }}>Cambiar</LinkBtn>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      <button type="button" className="text-left" onClick={() => { setPinned(i); focusScan(); }}>
+                        <span className="flex items-center gap-1.5 text-meta font-medium text-warn-ink"><ScanBarcode className="size-4 shrink-0" />{i === active ? 'Pistolea este producto' : 'Falta asociar: toca para pistolearlo'}</span>
+                        <span className="block text-table text-ink">{r.line.description}</span>
+                      </button>
+                      {r.suggestions.length > 0 && (
+                        <div className="flex flex-col gap-1">
+                          <p className="text-meta text-ink-muted">¿Es alguno de estos?</p>
+                          {r.suggestions.map((p) => (
+                            <button key={p.id} type="button" onClick={() => link(i, p)}
+                              className="tap flex flex-wrap items-baseline justify-between gap-x-3 rounded-ctl bg-surface px-2.5 py-1.5 text-left text-table text-ink shadow-[inset_0_0_0_1px_hsl(var(--line-strong))] hover:bg-brand/5">
+                              {p.name}{p.barcode && <span className="font-mono text-meta text-ink-muted">{p.barcode}</span>}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex gap-4">
+                        <LinkBtn onClick={() => setCreating({ row: i })}>Crear producto</LinkBtn>
+                        <LinkBtn onClick={() => { setChoice(i, { skip: true }); setPinned(null); }}>No registrar</LinkBtn>
+                      </div>
+                    </div>
+                  )}
+                  {r.line.unsure && !r.skip && <p className="mt-1 text-meta font-medium text-warn-ink">Se leyó con duda: compáralo con el papel.</p>}
+                </div>
+                <div className="flex min-w-0 flex-col gap-2">
+                  {fromPhoto && !r.skip ? (
+                    <div className="flex flex-wrap items-center gap-1.5 text-meta text-ink-muted md:gap-2">
+                      <input {...numberProps} type="number" min={0} step="any" inputMode="decimal" value={r.quantityInput} aria-label={`Cantidad de ${r.line.description}`}
                         onChange={(e) => setChoice(i, { quantity: e.target.value, cost: undefined })}
                         className={cn(fieldCls, 'h-8 w-16 text-right tabular-nums md:w-20', !(r.line.quantity > 0) && invalidCls)} />
                       {unitLabel(r.line.unitCode)}
                       {r.line.isBonus ? <span>· Bonificación</span> : <>
                         <span aria-hidden>×</span>
-                        <input type="number" min={0} step="any" inputMode="decimal" value={r.costInput} aria-label={`Costo unitario de ${r.line.description}`}
+                        <input {...numberProps} type="number" min={0} step="any" inputMode="decimal" value={r.costInput} aria-label={`Costo unitario de ${r.line.description}`}
                           onChange={(e) => setChoice(i, { cost: e.target.value, total: String(Number((r.line.quantity * (Number(e.target.value) || 0)).toFixed(2))) })}
                           className={cn(fieldCls, 'h-8 w-20 text-right tabular-nums md:w-24', !(r.line.total > 0) && invalidCls)} />
                         <span>= S/</span>
-                        <input type="number" min={0} step="any" inputMode="decimal" value={r.totalInput} aria-label={`Importe de ${r.line.description}`}
+                        <input {...numberProps} type="number" min={0} step="any" inputMode="decimal" value={r.totalInput} aria-label={`Importe de ${r.line.description}`}
                           onChange={(e) => setChoice(i, { total: e.target.value, cost: undefined })}
                           className={cn(fieldCls, 'h-8 w-20 text-right tabular-nums md:w-24', !(r.line.total > 0) && invalidCls)} />
                       </>}
                     </div>
+                  ) : (
+                    <p className="text-meta tabular-nums text-ink-muted">
+                      {r.line.quantity} {unitLabel(r.line.unitCode)} {r.line.isBonus ? '· Bonificación' : `× S/ ${Number((r.line.total / r.line.quantity).toFixed(4))} = ${formatCurrency(r.line.total)}`}
+                    </p>
                   )}
-                  {r.line.unsure && !r.skip && <p className="mt-1 text-meta font-medium text-warn-ink">Se leyó con duda: compáralo con el papel.</p>}
-                  {(!fromPhoto || r.skip) && <p className="text-meta tabular-nums text-ink-muted">
-                    {r.line.quantity} {unitLabel(r.line.unitCode)} {r.line.isBonus ? '· Bonificación' : `× S/ ${Number((r.line.total / r.line.quantity).toFixed(4))} = ${formatCurrency(r.line.total)}`}
-                    {r.line.sku && ` · Cód. ${r.line.sku}`}
-                  </p>}
-                </div>
-                <div className="min-w-0">
-                  {r.skip ? (
-                    <div className="flex items-center justify-between gap-2 text-table text-ink-muted">
-                      No se registra
-                      <LinkBtn onClick={() => setChoice(i, { skip: false })}>Deshacer</LinkBtn>
-                    </div>
-                  ) : r.product ? (
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="flex min-w-0 items-start gap-1.5 text-table font-medium text-ink">
-                          <CheckIcon className="mt-0.5 size-4 shrink-0 text-ok-ink" />{r.product.name}
-                        </span>
-                        <LinkBtn onClick={() => setChoice(i, { product: null, units: undefined })}>Cambiar</LinkBtn>
-                      </div>
+                  {!r.skip && r.product && (
+                    <div>
                       <label className="flex flex-wrap items-center gap-2 text-meta text-ink-muted">
                         Cada una trae
-                        <input type="number" min={1} inputMode="numeric" value={r.units} aria-label={`Unidades por cada una de ${r.product.name}`}
+                        <input {...numberProps} type="number" min={1} inputMode="numeric" value={r.units} aria-label={`Unidades por cada una de ${r.product.name}`}
                           onChange={(e) => setChoice(i, { units: e.target.value })}
                           className={cn(fieldCls, 'h-8 w-20 text-right tabular-nums', !(r.unitsNum > 0) && invalidCls)} />
                         {r.product.isBulk ? r.product.bulkUnit : 'und'}
@@ -223,15 +333,12 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
                         </span>}
                       </label>
                       {!(r.unitsNum > 0) && (
-                        <p className="text-meta text-bad-ink">
+                        <p className="mt-1 text-meta text-bad-ink">
                           Parece que viene en caja: escribe cuántas unidades trae.
                           {r.askHint && <> Por el precio serían unas <LinkBtn onClick={() => setChoice(i, { units: String(r.askHint) })}>{r.askHint}</LinkBtn>.</>}
                         </p>
                       )}
                     </div>
-                  ) : (
-                    <Chooser suggestions={r.suggestions} onPick={(p) => setChoice(i, { product: p, units: undefined })}
-                      onCreate={() => setCreating(i)} onSkip={() => setChoice(i, { skip: true })} />
                   )}
                 </div>
               </div>
@@ -245,10 +352,10 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
         </Modal>
       )}
       {creating !== null && (
-        <QuickProductModal initialName={invoice.lines[creating].description}
-          initialBarcode={/^\d{8,13}$/.test(invoice.lines[creating].barcode ?? '') ? invoice.lines[creating].barcode! : ''}
+        <QuickProductModal initialName={invoice.lines[creating.row].description}
+          initialBarcode={creating.barcode ?? (/^\d{8,13}$/.test(invoice.lines[creating.row].barcode ?? '') ? invoice.lines[creating.row].barcode! : '')}
           onClose={() => setCreating(null)}
-          onCreated={(p) => { setChoice(creating, { product: fromProduct(p), units: undefined }); setCreating(null); }} />
+          onCreated={(p) => { link(creating.row, fromProduct(p)); setCreating(null); }} />
       )}
     </Modal>
   );
@@ -261,44 +368,8 @@ function toDirectLine(x: InvoiceXmlLine, p: MatchedProduct, units: number): Dire
     ...base, isBonus: x.isBonus, useBulkEntry: byPack,
     quantity: String(x.quantity * units), sacks: byPack ? String(x.quantity) : '', weightPerSack: byPack ? String(units) : '',
     costBy: 'total', totalCost: String(Number(x.total.toFixed(4))), costTouched: true,
-    supplierSku: x.sku?.slice(0, 60) || undefined,
+    supplierSku: supplierCode(x) || undefined,
   };
-}
-
-function Chooser({ suggestions, onPick, onCreate, onSkip }: {
-  suggestions: MatchedProduct[]; onPick: (p: MatchedProduct) => void; onCreate: () => void; onSkip: () => void;
-}) {
-  const [q, setQ] = useState('');
-  const debounced = useDebouncedValue(q, 300);
-  const { data: results, isFetching } = useQuery({
-    queryKey: ['products-search', debounced],
-    queryFn: async () => (await api.get<{ data: Product[] }>('/products', { params: { q: debounced, limit: 20 } })).data.data,
-    enabled: debounced.trim().length >= 2,
-  });
-  const searching = q.trim().length >= 2;
-  const list = searching ? (results ?? []).map(fromProduct) : suggestions;
-  return (
-    <div className="flex flex-col gap-2">
-      {!searching && suggestions.length > 0 && <p className="text-meta text-ink-muted">¿Es alguno de estos?</p>}
-      {list.length > 0 && (
-        <div className="flex max-h-44 flex-col gap-1 overflow-y-auto">
-          {list.map((p) => (
-            <button key={p.id} type="button" onClick={() => onPick(p)}
-              className="tap rounded-ctl px-2.5 py-1.5 text-left text-table text-ink shadow-[inset_0_0_0_1px_hsl(var(--line-strong))] hover:bg-brand/5">
-              {p.name}
-            </button>
-          ))}
-        </div>
-      )}
-      {searching && !isFetching && results?.length === 0 && <p className="text-meta text-ink-muted">Sin resultados.</p>}
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-muted" />
-        <input className={cn(fieldCls, 'pl-8')} placeholder="Buscar en tu catálogo" aria-label="Buscar en tu catálogo"
-          value={q} onChange={(e) => setQ(e.target.value)} />
-      </div>
-      <div className="flex gap-4"><LinkBtn onClick={onCreate}>Crear producto</LinkBtn><LinkBtn onClick={onSkip}>No registrar</LinkBtn></div>
-    </div>
-  );
 }
 
 function LinkBtn({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
