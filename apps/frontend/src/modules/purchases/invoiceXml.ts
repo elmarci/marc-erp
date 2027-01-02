@@ -7,9 +7,11 @@ export interface InvoiceXmlLine {
   /** Total del renglón con impuestos y descuentos: lo que se paga. */
   total: number;
   isBonus: boolean;
+  /** Solo de foto: unidades que trae cada una según la descripción, y si se leyó con duda. */
+  packUnits?: number | null; unsure?: boolean;
 }
 export interface InvoiceXml {
-  docType: 'FACTURA' | 'BOLETA';
+  docType: 'FACTURA' | 'BOLETA' | 'TICKET' | 'NOTA_VENTA' | 'OTHER';
   docSeries: string; docNumber: string; docIssueDate: string;
   supplierRuc: string; supplierName: string;
   lines: InvoiceXmlLine[];
@@ -17,6 +19,8 @@ export interface InvoiceXml {
   /** Importe total del comprobante, sin percepción. */
   payable: number;
   warnings: string[];
+  /** Direcciones de las fotos leídas; con ellas los montos se pueden corregir. */
+  photos?: string[];
 }
 
 const kids = (el: Element | null | undefined, name: string) => el ? Array.from(el.children).filter((c) => c.localName === name) : [];

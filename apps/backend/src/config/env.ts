@@ -27,6 +27,10 @@ const envSchema = z.object({
   VAPID_PUBLIC_KEY: z.string().optional(),
   VAPID_PRIVATE_KEY: z.string().optional(),
   VAPID_SUBJECT: z.string().default('mailto:contacto@tiendamarc.com'),
+  // Lectura de boletas por foto en Compras (API de Claude, se paga por uso).
+  // Sin la clave, la opción simplemente no aparece.
+  ANTHROPIC_API_KEY: z.string().trim().optional(),
+  INVOICE_AI_MODEL: z.string().default('claude-opus-5-6'),
 });
 
 function validateEnv() {

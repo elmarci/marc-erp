@@ -16,6 +16,7 @@ import { DirectLineRow, ScanModePicker, SupplierCatalogPicker, scanUnits, useBar
 import { addUnits, effQty, effUnitCost, newLine, type DirectLine, type LineProduct } from './lineMath';
 import { decodeXml, parseInvoiceXml, type InvoiceXml } from './invoiceXml';
 import { InvoiceImportModal, type ImportedInvoice } from './InvoiceImportModal';
+import { InvoicePhotoModal } from './InvoicePhotoModal';
 import { QuickProductModal } from './QuickProductModal';
 import { CameraScanner, isCameraScanSupported } from '@/modules/pos/CameraScanner';
 
@@ -183,6 +184,13 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
 
   const xmlInputRef = useRef<HTMLInputElement>(null);
   const [invoice, setInvoice] = useState<InvoiceXml | null>(null);
+  const [showPhoto, setShowPhoto] = useState(false);
+  const { data: photoReading } = useQuery({
+    queryKey: ['invoice-photo-enabled'],
+    queryFn: async () => (await api.get<{ data: { enabled: boolean } }>('/purchases/invoice-photo')).data.data.enabled,
+    staleTime: 10 * 60_000,
+  });
+  const closeInvoice = () => { invoice?.photos?.forEach(u => URL.revokeObjectURL(u)); setInvoice(null); };
   const readXml = async (file: File) => {
     try {
       if (/\.(pdf|jpe?g|png)$/i.test(file.name)) throw new Error('Ese archivo es un PDF o una foto. Se necesita el XML: pídeselo al proveedor junto con el PDF.');
@@ -192,14 +200,14 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
   };
   const importInvoice = ({ supplierId: id, invoice: x, lines: imported }: ImportedInvoice) => {
     setSupplierId(id);
-    setDoc({ docType: x.docType, docSeries: x.docSeries, docNumber: x.docNumber, docIssueDate: x.docIssueDate, supplierTaxId: x.supplierRuc });
+    setDoc({ docType: x.docType, docSeries: x.docSeries, docNumber: x.docNumber, docIssueDate: x.docIssueDate, supplierTaxId: x.supplierRuc || suppliers?.find(s => s.id === id)?.taxId || '' });
     const ids = new Set(imported.map(l => l.productId));
     setLines(v => [...imported, ...v.filter(l => !ids.has(l.productId))]);
     setIncludeTax(x.hasIgv);
     setHasPerception(x.perception > 0);
     setPerceptionInput(x.perception > 0 ? x.perception.toFixed(2) : '');
-    setInvoice(null);
-    toast.success('Factura cargada. Revisa, pon los vencimientos y el pago, y registra.');
+    closeInvoice();
+    toast.success('Productos cargados. Revisa, pon los vencimientos y el pago, y registra.');
   };
 
   const updateLine = (idx: number, patch: Partial<DirectLine>) =>
@@ -326,10 +334,13 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-srf bg-brand/5 px-4 py-3">
           <p className="min-w-[200px] flex-1 text-table text-ink">
-            <span className="font-medium">¿Tienes el XML de la factura?</span> Súbelo y se llenan solos el proveedor, los productos y los montos.
+            {photoReading
+              ? <><span className="font-medium">Tómale foto a la boleta</span> y se llenan solos el proveedor, los productos y los montos.</>
+              : <><span className="font-medium">¿Tienes el XML de la factura?</span> Súbelo y se llenan solos el proveedor, los productos y los montos.</>}
           </p>
           <input ref={xmlInputRef} type="file" accept=".xml,text/xml,application/xml" className="hidden" aria-label="Archivo XML de la factura"
             onChange={e => { const f = e.target.files?.[0]; if (f) void readXml(f); e.target.value = ''; }} />
+          {photoReading && <Btn variant="primary" onClick={() => setShowPhoto(true)}><Camera />Foto de la boleta</Btn>}
           <Btn onClick={() => xmlInputRef.current?.click()}><FileText />Subir XML</Btn>
         </div>
 
@@ -537,7 +548,8 @@ export function RegisterPurchaseModal({ onClose, onCreated }: { onClose: () => v
             addLine(p, 0);
           }} />
       )}
-      {invoice && <InvoiceImportModal invoice={invoice} suppliers={suppliers ?? []} onClose={() => setInvoice(null)} onImport={importInvoice} />}
+      {showPhoto && <InvoicePhotoModal onClose={() => setShowPhoto(false)} onRead={(x) => { setShowPhoto(false); setInvoice(x); }} />}
+      {invoice && <InvoiceImportModal invoice={invoice} suppliers={suppliers ?? []} onClose={closeInvoice} onImport={importInvoice} />}
     </Modal>
   );
 }

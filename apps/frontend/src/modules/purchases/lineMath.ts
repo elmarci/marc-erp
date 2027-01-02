@@ -138,10 +138,10 @@ export function priceChange(unitCost: number, lastPrice: number | null | undefin
 /* ─── Factura electrónica: ¿la cantidad viene en unidades o en cajas? ───── */
 
 const FIXED_UNITS: Record<string, number> = { DZN: 12, CEN: 100, GRO: 144, MIL: 1000 };
-const PACK_CODES = new Set(['BX', 'CT', 'CJ', 'CS', 'PK', 'PA', 'BG', 'SA', 'BE', 'BO', 'CA', 'KT', 'SET', 'DPC', 'TU', 'CY', 'PF', 'BJ']);
+const PACK_CODES = new Set(['BX', 'CT', 'CJ', 'CS', 'PK', 'PA', 'BG', 'SA', 'BE', 'BO', 'CA', 'KT', 'SET', 'TIRA', 'DSP', 'DPC', 'TU', 'CY', 'PF', 'BJ']);
 const UNIT_LABELS: Record<string, string> = {
   NIU: 'und', ZZ: 'und', C62: 'und', BX: 'cajas', CT: 'cartones', CJ: 'cajas', CS: 'cajas', PK: 'paquetes', PA: 'paquetes', BG: 'bolsas',
-  SA: 'sacos', BE: 'fardos', DZN: 'docenas', KGM: 'kg', GRM: 'g', LTR: 'L', CEN: 'cientos', GRO: 'gruesas', MIL: 'millares',
+  TIRA: 'tiras', DSP: 'displays', SA: 'sacos', BE: 'fardos', DZN: 'docenas', KGM: 'kg', GRM: 'g', LTR: 'L', CEN: 'cientos', GRO: 'gruesas', MIL: 'millares',
 };
 export const unitLabel = (code: string) => UNIT_LABELS[code] ?? code.toLowerCase();
 
@@ -164,4 +164,14 @@ export function guessUnits(code: string, price: number, p: { lastPrice: number |
   // Dice "unidad" pero cuesta varias veces lo de siempre: seguro es una caja.
   if (ratio && ratio >= 2.5) return { units: null, ask: Math.round(ratio) };
   return { units: 1 };
+}
+
+/** Igual, para un renglón leído de una foto: la descripción ya dice cuánto trae ("15 pack"). */
+export function guessPhotoUnits(line: { unitCode: string; packUnits?: number | null }, price: number, p: Parameters<typeof guessUnits>[2]): ReturnType<typeof guessUnits> {
+  const hint = line.packUnits;
+  // Lo aprendido en compras anteriores manda sobre lo que dice el papel.
+  if (!hint || hint < 2 || p.unitsPerPack) return guessUnits(line.unitCode, price, p);
+  // Sin un costo con qué comparar (producto nuevo o bonificación), se cree al papel.
+  if (!(p.lastPrice || p.costPrice) || price <= 0) return { units: hint };
+  return guessUnits(line.unitCode, price, { ...p, unitsPerPack: hint });
 }

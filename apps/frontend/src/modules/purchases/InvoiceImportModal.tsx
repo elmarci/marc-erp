@@ -10,9 +10,9 @@ import { api, getErrorMessage } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
 import { cn, formatCurrency } from '@/lib/utils';
 import type { InvoiceXml, InvoiceXmlLine } from './invoiceXml';
-import { guessUnits, mergeLines, newLine, unitLabel, type DirectLine } from './lineMath';
+import { guessPhotoUnits, mergeLines, newLine, unitLabel, type DirectLine } from './lineMath';
 import { QuickProductModal } from './QuickProductModal';
-import { isValidRuc } from './SupplierDocuments';
+import { DOC_TYPE_LABELS, isValidRuc } from './SupplierDocuments';
 import type { Product, Supplier } from './types';
 
 interface MatchedProduct {
@@ -25,7 +25,7 @@ interface MatchResult {
   lines: Array<{ matchedBy: 'sku' | 'barcode' | null; product: MatchedProduct | null; suggestions: MatchedProduct[] }>;
 }
 /** Lo que decidió la persona en un renglón (encima de lo reconocido). */
-interface Choice { product?: MatchedProduct | null; units?: string; skip?: boolean }
+interface Choice { product?: MatchedProduct | null; units?: string; skip?: boolean; quantity?: string; total?: string }
 
 export interface ImportedInvoice { supplierId: string; invoice: InvoiceXml; lines: DirectLine[] }
 
@@ -42,6 +42,10 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
   const [pickedSupplier, setPickedSupplier] = useState('');
   const [choices, setChoices] = useState<Record<number, Choice>>({});
   const [creating, setCreating] = useState<number | null>(null);
+  const [zoom, setZoom] = useState<string | null>(null);
+  // De una foto se puede leer mal un número: se corrige aquí mismo.
+  const fromPhoto = !!invoice.photos;
+  const word = invoice.docType === 'FACTURA' ? 'factura' : invoice.docType === 'BOLETA' ? 'boleta' : 'compra';
 
   const { data: match, isError, error, refetch } = useQuery({
     queryKey: ['match-invoice', invoice.supplierRuc, invoice.docSeries, invoice.docNumber, pickedSupplier],
@@ -55,7 +59,7 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
   });
 
   const createSupplier = useMutation({
-    mutationFn: () => api.post<{ data: Supplier }>('/suppliers', { businessName: invoice.supplierName || invoice.supplierRuc, taxId: invoice.supplierRuc }),
+    mutationFn: () => api.post<{ data: Supplier }>('/suppliers', { businessName: invoice.supplierName || invoice.supplierRuc, taxId: invoice.supplierRuc || undefined }),
     onSuccess: async (res) => {
       await queryClient.invalidateQueries({ queryKey: ['suppliers-all'] });
       setPickedSupplier(res.data.data.id);
@@ -64,16 +68,18 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
     onError: (err) => toast.error(getErrorMessage(err)),
   });
 
-  const rows = useMemo(() => invoice.lines.map((line, i) => {
+  const rows = useMemo(() => invoice.lines.map((read, i) => {
     const m = match?.lines[i];
     const c = choices[i] ?? {};
+    const line = { ...read, quantity: c.quantity !== undefined ? Number(c.quantity) || 0 : read.quantity, total: c.total !== undefined ? Number(c.total) || 0 : read.total };
     const product = c.product !== undefined ? c.product : m?.product ?? null;
-    const guess = product ? guessUnits(line.unitCode, line.total / line.quantity, product) : null;
+    const guess = product ? guessPhotoUnits(line, line.quantity > 0 ? line.total / line.quantity : 0, product) : null;
     const units = c.units ?? (guess?.units ? String(guess.units) : '');
     const unitsNum = Number(units) || 0;
     return {
       line, product, units, unitsNum, skip: !!c.skip, suggestions: m?.suggestions ?? [], askHint: guess?.units === null ? guess.ask : undefined,
-      done: !!c.skip || (!!product && unitsNum > 0),
+      quantityInput: c.quantity ?? String(read.quantity), totalInput: c.total ?? String(Number(read.total.toFixed(2))),
+      done: !!c.skip || (!!product && unitsNum > 0 && line.quantity > 0 && (line.isBonus || line.total > 0)),
     };
   }), [invoice, match, choices]);
 
@@ -81,10 +87,12 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
   const pending = rows.filter((r) => !r.done).length;
   const recognized = rows.filter((r) => r.done && !r.skip).length;
   const skippedTotal = rows.reduce((s, r) => s + (r.skip ? r.line.total : 0), 0);
+  const readSum = rows.reduce((s, r) => s + r.line.total, 0);
+  const sumOff = fromPhoto && Math.abs(readSum - invoice.payable) > 0.05 + 0.01 * rows.length;
   const supplier = match?.supplier ?? null;
   // Solo se puede enlazar a un proveedor que aún no tiene RUC: así no se
   // cambia por error el RUC de otro.
-  const withoutRuc = suppliers.filter((s) => !isValidRuc(s.taxId));
+  const linkable = invoice.supplierRuc ? suppliers.filter((s) => !isValidRuc(s.taxId)) : suppliers;
 
   const finish = () => {
     if (!supplier) return;
@@ -100,7 +108,7 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
 
   return (
     <Modal open onOpenChange={(v) => { if (!v) onClose(); }} size="xl" keepOpen
-      title={`${invoice.docType === 'BOLETA' ? 'Boleta' : 'Factura'} ${invoice.docSeries}-${invoice.docNumber}`}
+      title={`${DOC_TYPE_LABELS[invoice.docType] ?? 'Comprobante'} ${[invoice.docSeries, invoice.docNumber].filter(Boolean).join('-')}`}
       description={`${invoice.supplierName || 'Proveedor'} · RUC ${invoice.supplierRuc || 'sin dato'} · ${formatCurrency(invoice.payable)}`}
       footer={<>
         <span className="mr-auto text-table text-ink-muted">
@@ -117,19 +125,34 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
         <p className="py-10 text-center text-table text-ink-muted">Buscando los productos en tu catálogo…</p>
       ) : (
         <div className="flex flex-col gap-4">
-          {match.duplicateOf && <Notice tone="bad">Esta factura ya está registrada en la compra {match.duplicateOf}.</Notice>}
+          {match.duplicateOf && <Notice tone="bad">Esta {word} ya está registrada en la compra {match.duplicateOf}.</Notice>}
           {invoice.warnings.map((w) => <Notice key={w}>{w}</Notice>)}
-          {skippedTotal > 0 && <Notice>Lo que marcaste como "No registrar" suma {formatCurrency(skippedTotal)}: la compra saldrá por menos que la factura.</Notice>}
+          {sumOff && <Notice>Los importes no cuadran con el total: falta un renglón o hay un número mal leído. Corrígelo abajo mirando el papel.</Notice>}
+          {skippedTotal > 0 && <Notice>Lo que marcaste como "No registrar" suma {formatCurrency(skippedTotal)}: la compra saldrá por menos que la {word}.</Notice>}
+          {invoice.photos && (
+            <div className="flex flex-wrap items-center gap-3">
+              {invoice.photos.map((url, i) => (
+                <button key={url} type="button" onClick={() => setZoom(url)} aria-label={`Ampliar foto ${i + 1}`} className="overflow-hidden rounded-srf shadow-[0_0_0_1px_hsl(var(--line-strong))]">
+                  <img src={url} alt="" className="h-20 w-16 object-cover" />
+                </button>
+              ))}
+              <p className="min-w-0 flex-1 text-table text-ink-muted">
+                Compara con el papel. Los productos suman <span className={cn('font-medium tabular-nums', sumOff ? 'text-bad-ink' : 'text-ink')}>{formatCurrency(readSum)}</span>{' '}
+                y la {word} dice <span className="font-medium tabular-nums text-ink">{formatCurrency(invoice.payable)}</span>
+                {invoice.perception > 0 && <> más {formatCurrency(invoice.perception)} de percepción</>}.
+              </p>
+            </div>
+          )}
 
           {!supplier && (
             <div className="flex flex-col gap-2 rounded-srf bg-surface-2 p-3 shadow-[0_0_0_1px_hsl(var(--line))]">
-              <p className="text-table text-ink">Ningún proveedor tiene el RUC {invoice.supplierRuc}.</p>
+              <p className="text-table text-ink">{invoice.supplierRuc ? `Ningún proveedor tiene el RUC ${invoice.supplierRuc}.` : `¿De qué proveedor es esta ${word}?`}</p>
               <div className="flex flex-wrap items-end gap-2">
-                {withoutRuc.length > 0 && (
-                  <Field label="Es uno que ya tengo (sin RUC)" className="min-w-[220px] flex-1">
+                {linkable.length > 0 && (
+                  <Field label={invoice.supplierRuc ? 'Es uno que ya tengo (sin RUC)' : 'Proveedor'} className="min-w-[220px] flex-1">
                     <select className={fieldCls} value={pickedSupplier} onChange={(e) => setPickedSupplier(e.target.value)}>
                       <option value="">Elegir proveedor</option>
-                      {withoutRuc.map((s) => <option key={s.id} value={s.id}>{s.businessName}</option>)}
+                      {linkable.map((s) => <option key={s.id} value={s.id}>{s.businessName}</option>)}
                     </select>
                   </Field>
                 )}
@@ -145,10 +168,25 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
               <div key={i} className={cn('grid gap-2 px-3 py-3 md:grid-cols-2 md:gap-4', r.skip && 'opacity-60')}>
                 <div className="min-w-0">
                   <p className="text-table font-medium text-ink">{r.line.description}</p>
-                  <p className="text-meta tabular-nums text-ink-muted">
+                  {fromPhoto && !r.skip && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-meta text-ink-muted">
+                      <input type="number" min={0} step="any" inputMode="decimal" value={r.quantityInput} aria-label={`Cantidad de ${r.line.description}`}
+                        onChange={(e) => setChoice(i, { quantity: e.target.value })}
+                        className={cn(fieldCls, 'h-8 w-20 text-right tabular-nums', !(r.line.quantity > 0) && invalidCls)} />
+                      {unitLabel(r.line.unitCode)}
+                      {r.line.isBonus ? <span>· Bonificación</span> : <>
+                        <span>por S/</span>
+                        <input type="number" min={0} step="any" inputMode="decimal" value={r.totalInput} aria-label={`Importe de ${r.line.description}`}
+                          onChange={(e) => setChoice(i, { total: e.target.value })}
+                          className={cn(fieldCls, 'h-8 w-24 text-right tabular-nums', !(r.line.total > 0) && invalidCls)} />
+                      </>}
+                    </div>
+                  )}
+                  {r.line.unsure && !r.skip && <p className="mt-1 text-meta font-medium text-warn-ink">Se leyó con duda: compáralo con el papel.</p>}
+                  {(!fromPhoto || r.skip) && <p className="text-meta tabular-nums text-ink-muted">
                     {r.line.quantity} {unitLabel(r.line.unitCode)} · {r.line.isBonus ? 'Bonificación' : formatCurrency(r.line.total)}
                     {r.line.sku && ` · Cód. ${r.line.sku}`}
-                  </p>
+                  </p>}
                 </div>
                 <div className="min-w-0">
                   {r.skip ? (
@@ -170,7 +208,7 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
                           onChange={(e) => setChoice(i, { units: e.target.value })}
                           className={cn(fieldCls, 'h-8 w-20 text-right tabular-nums', !(r.unitsNum > 0) && invalidCls)} />
                         {r.product.isBulk ? r.product.bulkUnit : 'und'}
-                        {r.unitsNum > 0 && <span className="tabular-nums">
+                        {r.unitsNum > 0 && r.line.quantity > 0 && <span className="tabular-nums">
                           = {(r.line.quantity * r.unitsNum).toLocaleString('es-PE', { maximumFractionDigits: 3 })}
                           {!r.line.isBonus && ` a S/ ${(r.line.total / (r.line.quantity * r.unitsNum)).toFixed(4)}`}
                         </span>}
@@ -191,6 +229,11 @@ export function InvoiceImportModal({ invoice, suppliers, onClose, onImport }: {
             ))}
           </div>
         </div>
+      )}
+      {zoom && (
+        <Modal open onOpenChange={(v) => { if (!v) setZoom(null); }} size="xl" title="Foto de la boleta" description="Desliza para ver los detalles.">
+          <div className="overflow-auto"><img src={zoom} alt="Foto de la boleta" className="w-full max-w-none max-md:w-[180%]" /></div>
+        </Modal>
       )}
       {creating !== null && (
         <QuickProductModal initialName={invoice.lines[creating].description}

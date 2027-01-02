@@ -1,8 +1,12 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import multer from 'multer';
+import rateLimit from 'express-rate-limit';
 import { purchasesService, SUPPLIER_DOC_TYPES } from './purchases.service';
 import { supplierReturnsService, SUPPLIER_RETURN_REASONS } from './supplier-returns.service';
 import { matchInvoice } from './invoice-match.service';
+import { photoReadingEnabled, readInvoicePhotos } from './invoice-photo.service';
+import { ValidationError } from '../../utils/errors';
 import { inventoryAlertsService } from '../inventory/inventory-alerts.service';
 import { authenticate, authorizeMinRole } from '../../middleware/auth';
 import { sendExcel } from '../../utils/excel';
@@ -161,6 +165,41 @@ router.get('/suppliers/:supplierId/last-purchase', async (req: Request, res: Res
   try {
     const result = await purchasesService.getLastPurchase(req.params.supplierId);
     res.json({ success: true, data: result });
+  } catch (err) { next(err); }
+});
+
+// Foto de la boleta → proveedor, productos y montos para revisar. No guarda nada.
+const MAX_PHOTOS = 4;
+const photoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 12 * 1024 * 1024, files: MAX_PHOTOS },
+  fileFilter: (_req, file, cb) => {
+    if (!/^image\/(png|jpe?g|webp)$/.test(file.mimetype)) { cb(new ValidationError('La foto debe ser JPG, PNG o WEBP.')); return; }
+    cb(null, true);
+  },
+}).array('photos', MAX_PHOTOS);
+// Cada lectura cuesta: tope por usuario para que un error no gaste de más.
+const photoLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (req) => req.user!.sub,
+  message: { success: false, error: { code: 'RATE_LIMIT', message: 'Se leyeron muchas boletas en la última hora. Espera un poco o registra a mano.' } },
+});
+
+router.get('/invoice-photo', authorizeMinRole('WAREHOUSE'), (_req: Request, res: Response) => {
+  res.json({ success: true, data: { enabled: photoReadingEnabled() } });
+});
+
+router.post('/invoice-photo', authorizeMinRole('WAREHOUSE'), photoLimiter, (req: Request, res: Response, next: NextFunction) => {
+  photoUpload(req, res, (err: unknown) => {
+    if (!err) { next(); return; }
+    next(err instanceof multer.MulterError
+      ? new ValidationError(err.code === 'LIMIT_FILE_SIZE' ? 'La foto pesa más de 12 MB.' : `Sube como máximo ${MAX_PHOTOS} fotos por boleta.`) : err);
+  });
+}, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+    if (files.length === 0) throw new ValidationError('Falta la foto de la boleta.');
+    res.json({ success: true, data: await readInvoicePhotos(files.map((f) => f.buffer)) });
   } catch (err) { next(err); }
 });
 

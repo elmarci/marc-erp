@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addUnits, costField, effQty, effUnitCost, guessUnits, lineTotal, mergeLines, newLine, priceChange, setPackMode } from './lineMath';
+import { addUnits, costField, effQty, effUnitCost, guessPhotoUnits, guessUnits, lineTotal, mergeLines, newLine, priceChange, setPackMode } from './lineMath';
 
 const p = { id: 'a', name: 'Galleta', packSize: 24 };
 const line = (o = {}) => ({ ...newLine(p, { cost: 2 }), ...o });
@@ -71,5 +71,19 @@ describe('unidades de la factura', () => {
     expect(guessUnits('BX', 48, unknown)).toEqual({ units: null, ask: 24 });
     expect(guessUnits('NIU', 24, unknown)).toEqual({ units: null, ask: 12 });
     expect(guessUnits('NIU', 2.1, unknown).units).toBe(1);
+  });
+});
+
+describe('guessPhotoUnits', () => {
+  const p = { lastPrice: null, costPrice: 0, unitsPerPack: null, packSize: null };
+  it('cree al papel cuando no hay con qué comparar', () => {
+    expect(guessPhotoUnits({ unitCode: 'PK', packUnits: 15 }, 11.76, p).units).toBe(15);
+    expect(guessPhotoUnits({ unitCode: 'NIU', packUnits: 24 }, 0, { ...p, costPrice: 1 }).units).toBe(24);
+  });
+  it('si el precio es el de una unidad, entra por unidad', () => {
+    expect(guessPhotoUnits({ unitCode: 'NIU', packUnits: 56 }, 2.41, { ...p, costPrice: 2.4 }).units).toBe(1);
+  });
+  it('manda lo aprendido del proveedor', () => {
+    expect(guessPhotoUnits({ unitCode: 'PK', packUnits: 6 }, 24, { ...p, lastPrice: 2, unitsPerPack: 12 }).units).toBe(12);
   });
 });
